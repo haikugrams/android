@@ -452,13 +452,47 @@ public final class HaikuGramConfig {
         try {
             Class<?> statusClass = Class.forName("org.telegram.tgnet.TLRPC$TL_account_updateStatus");
             Field offlineField = statusClass.getField("offline");
+            Method sendMethod = null;
+            for (Method m : ConnectionsManager.class.getMethods()) {
+                if (!"sendRequest".equals(m.getName())) {
+                    continue;
+                }
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 2 && p[0].isAssignableFrom(statusClass) && p[1].isInterface()) {
+                    sendMethod = m;
+                    if (p[1].getName().contains("RequestDelegate")) {
+                        break;
+                    }
+                }
+            }
+            if (sendMethod == null) {
+                FileLog.e("HaikuGram: no compatible ConnectionsManager.sendRequest(req, cb) found");
+                return;
+            }
+            Class<?> cbType = sendMethod.getParameterTypes()[1];
+            Object noOpCallback = java.lang.reflect.Proxy.newProxyInstance(
+                cbType.getClassLoader(),
+                new Class<?>[]{cbType},
+                (proxy, method, args) -> {
+                    String mn = method.getName();
+                    if ("hashCode".equals(mn)) {
+                        return System.identityHashCode(proxy);
+                    }
+                    if ("equals".equals(mn)) {
+                        return args != null && args.length == 1 && proxy == args[0];
+                    }
+                    if ("toString".equals(mn)) {
+                        return "HaikuNoOpCallback";
+                    }
+                    return null;
+                }
+            );
             int max = UserConfig.MAX_ACCOUNT_COUNT;
             for (int acc = 0; acc < max; acc++) {
                 if (UserConfig.getInstance(acc).isClientActivated()) {
-                    TLObject req = (TLObject) statusClass.getDeclaredConstructor().newInstance();
+                    Object req = statusClass.getDeclaredConstructor().newInstance();
                     offlineField.setBoolean(req, true);
-                    ConnectionsManager.getInstance(acc).sendRequest(req, (response, error) -> {
-                    });
+                    sendMethod.invoke(ConnectionsManager.getInstance(acc), req, noOpCallback);
                 }
             }
         } catch (Throwable e) {
@@ -6019,7 +6053,7 @@ def patch_connections_manager(root: Path) -> None:
 
     block = find_method_block(
         text,
-        r'private\s+void\s+sendRequestInternal\s*\(\s*(?:final\s+)?TLObject\s+(\w+)\s*,\s*(?:final\s+)?RequestDelegate\s+(\w+)[^)]*\)\s*\{',
+        r'private\s+void\s+sendRequestInternal\s*\(\s*(?:final\s+)?(?:TLObject|TLMethod(?:<[^>]*>)?)\s+(\w+)\s*,\s*(?:final\s+)?RequestDelegate\s+(\w+)[^)]*\)\s*\{',
     )
     if not block:
         print("[HaikuGram] Warning: Could not locate sendRequestInternal in ConnectionsManager.java.")
