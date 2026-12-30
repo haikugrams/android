@@ -536,6 +536,47 @@ public final class HaikuGramConfig {
                 || "TL_messages_readHistory".equals(name);
     }
 
+    private static volatile boolean boolTrueResolved;
+    private static volatile Class<?> boolTrueClass;
+
+    public static TLObject createBoolTrue() {
+        try {
+            Class<?> cls = boolTrueClass;
+            if (!boolTrueResolved) {
+                synchronized (LOCK) {
+                    if (!boolTrueResolved) {
+                        String[] candidates = new String[]{
+                            "org.telegram.tgnet.TLRPC$TL_boolTrue",
+                            "org.telegram.tgnet.tl.TL_boolTrue",
+                            "org.telegram.tgnet.TL_boolTrue",
+                            "org.telegram.tgnet.TLRPC$boolTrue"
+                        };
+                        for (String name : candidates) {
+                            try {
+                                Class<?> c = Class.forName(name);
+                                if (TLObject.class.isAssignableFrom(c)) {
+                                    boolTrueClass = c;
+                                    break;
+                                }
+                            } catch (Throwable ignore) {
+                            }
+                        }
+                        boolTrueResolved = true;
+                    }
+                    cls = boolTrueClass;
+                }
+            }
+            if (cls != null) {
+                Object inst = cls.getDeclaredConstructor().newInstance();
+                if (inst instanceof TLObject) {
+                    return (TLObject) inst;
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
+
     // ---- Local Premium toggle (custom emojis visible to sender) ----
     public static boolean isLocalPremiumEnabled() {
         ensurePrefsLoaded();
@@ -6048,6 +6089,16 @@ def patch_connections_manager(root: Path) -> None:
         return
     text = path.read_text(encoding="utf-8")
     if "shouldDropGhostRequest" in text:
+        if "new org.telegram.tgnet.TLRPC.TL_boolTrue()" in text:
+            upgraded = re.sub(
+                r'try\s*\{\s*(\w+)\.run\(new org\.telegram\.tgnet\.TLRPC\.TL_boolTrue\(\),\s*null\);\s*\}\s*catch\s*\(Throwable ignore\)\s*\{\}',
+                r'try { org.telegram.tgnet.TLObject haikuBt = org.telegram.messenger.HaikuGramConfig.createBoolTrue(); if (haikuBt != null) { \1.run(haikuBt, null); } } catch (Throwable ignore) {}',
+                text,
+            )
+            if upgraded != text:
+                path.write_text(upgraded, encoding="utf-8")
+                print("[HaikuGram] ConnectionsManager.java: upgraded TL_boolTrue callback to reflection helper")
+                return
         print("[HaikuGram] ConnectionsManager.java already patched for Ghost Mode.")
         return
 
@@ -6066,7 +6117,7 @@ def patch_connections_manager(root: Path) -> None:
         "\n        // HaikuGram: Ghost Mode request filter (fully qualified, no brittle TLRPC subclass imports)\n"
         f"        if (org.telegram.messenger.HaikuGramConfig.shouldDropGhostRequest({obj_var})) {{\n"
         f"            if ({cb_var} != null && org.telegram.messenger.HaikuGramConfig.shouldSendBoolTrueOnDrop({obj_var})) {{\n"
-        f"                try {{ {cb_var}.run(new org.telegram.tgnet.TLRPC.TL_boolTrue(), null); }} catch (Throwable ignore) {{}}\n"
+        f"                try {{ org.telegram.tgnet.TLObject haikuBt = org.telegram.messenger.HaikuGramConfig.createBoolTrue(); if (haikuBt != null) {{ {cb_var}.run(haikuBt, null); }} }} catch (Throwable ignore) {{}}\n"
         "            }\n"
         "            return;\n"
         "        }\n"
