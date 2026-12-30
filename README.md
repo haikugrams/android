@@ -25,7 +25,7 @@
 ```bash
 git clone https://github.com/haikugrams/android
 ```
-2. Edit `haikugram-fork/apply_haikugram_patch.py`
+2. Edit `haikugram-fork/apply_haikugram_patch.py` script: this is the main script responsible for patching telegram.
 3. Upload changes to the GitHub
 4. Create your own secrets of actions `TELEGRAM_API_ID`, `TELEGRAM_API_HASH` at the environment `tg`.
 5. Run the `build-haikugram` workflow
