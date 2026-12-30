@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">HaikuGram</string>
+    <string name="drawer_open">Открыть меню</string>
+    <string name="search_chats">Поиск</string>
+    <string name="back">Назад</string>
+    <string name="more_options">Ещё</string>
+    <string name="send_message">Отправить</string>
+    <string name="message_hint">Сообщение</string>
+    <string name="deleted_badge">Удалено</string>
+    <string name="edited_label">изменено</string>
+    <string name="nav_deleted_archive">Удалённые сообщения</string>
+    <string name="nav_settings">Настройки HaikuGram</string>
+    <string name="nav_night_mode">Ночная тема</string>
+    <string name="nav_saved_messages">Избранное</string>
+    <string name="nav_logout">Выйти из аккаунта</string>
+    <string name="new_chat">Новый чат</string>
+    <string name="attach_file">Прикрепить</string>
+    <string name="reply_to">В ответ</string>
+    <string name="cancel">Отмена</string>
+    <string name="save">Сохранить</string>
+    <string name="delete">Удалить</string>
+    <string name="clear">Очистить</string>
+    <string name="copy">Копировать</string>
+    <string name="edit">Изменить</string>
+    <string name="close">Закрыть</string>
+</resources>

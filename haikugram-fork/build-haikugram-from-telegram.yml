@@ -1,0 +1,335 @@
+name: Build HaikuGram Fork (Telegram-Android)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_id:
+        description: 'Telegram API ID (my.telegram.org) — можно оставить пустым если задан Secret'
+        required: false
+        default: ''
+      api_hash:
+        description: 'Telegram API Hash (my.telegram.org) — можно оставить пустым если задан Secret'
+        required: false
+        default: ''
+      package_id:
+        description: 'Application ID (чтобы ставить рядом с обычным Telegram)'
+        required: false
+        default: 'org.haikugram.messenger'
+      app_name:
+        description: 'Название приложения'
+        required: false
+        default: 'haiku'
+      target_abi:
+        description: 'Архитектура (arm64-v8a быстрее и в разы меньше места; или all для всех)'
+        required: false
+        default: 'arm64-v8a'
+  push:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
+      - 'README*'
+      - 'LICENSE*'
+      - 'docs/**'
+      - '.gitignore'
+      - '*.png'
+      - '*.jpg'
+      - '*.jpeg'
+      - '*.webp'
+      - '*.svg'
+
+jobs:
+  build-haikugram:
+    runs-on: ubuntu-latest
+    environment: tg
+    timeout-minutes: 300
+
+    steps:
+      - name: Maximize free disk space (frees ~30-40 GB)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: false
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: false
+
+      - name: Remove unused preinstalled Android NDKs and system images
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          sudo rm -rf "$SDK_ROOT/system-images" "$SDK_ROOT/emulator" "$SDK_ROOT/ndk"/* "$SDK_ROOT/platforms/android-2"* "$SDK_ROOT/platforms/android-30" "$SDK_ROOT/platforms/android-31" "$SDK_ROOT/platforms/android-32" "$SDK_ROOT/platforms/android-33" || true
+          sudo apt-get clean || true
+          df -h
+
+      - name: Checkout Telegram-Android fork with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Detect JDK version from Gradle wrapper
+        id: jdk
+        shell: bash
+        run: |
+          GRADLE_VER=$(grep -oP 'gradle-\K[0-9]+\.[0-9]+' gradle/wrapper/gradle-wrapper.properties || echo "8.13")
+          MAJOR="${GRADLE_VER%%.*}"
+          if [ "$MAJOR" -ge 9 ]; then
+            echo "version=21" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=17" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Detected Gradle $GRADLE_VER -> using JDK major=$MAJOR"
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: ${{ steps.jdk.outputs.version }}
+
+      - name: Setup Android SDK, NDK and CMake
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1)"
+          fi
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+
+          NDK_VER=$(grep -rhoP 'ndkVersion\s*[= ]\s*["\x27]\K[0-9.]+' TMessagesProj*/build.gradle* build.gradle* 2>/dev/null | head -n 1 || echo "")
+          NDK_VER="${NDK_VER:-27.2.12479018}"
+          COMPILE_SDK=$(grep -rhoP 'compileSdk(?:Version)?\s*[= ]?\s*\K[0-9]+' TMessagesProj*/build.gradle* build.gradle* 2>/dev/null | sort -nr | head -n 1 || echo "")
+          COMPILE_SDK="${COMPILE_SDK:-36}"
+
+          echo "Target NDK=$NDK_VER, compileSdk=$COMPILE_SDK"
+          "$SDKMANAGER" --install "platform-tools" "platforms;android-${COMPILE_SDK}" "build-tools;${COMPILE_SDK}.0.0" "ndk;${NDK_VER}" "cmake;3.22.1" || \
+            "$SDKMANAGER" --install "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;${NDK_VER}" "cmake;3.22.1"
+          echo "sdk.dir=$SDK_ROOT" > local.properties
+          df -h
+
+      - name: Apply HaikuGram patch
+        env:
+          TELEGRAM_API_ID: ${{ github.event.inputs.api_id || secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ github.event.inputs.api_hash || secrets.TELEGRAM_API_HASH }}
+        run: |
+          if [ -z "$TELEGRAM_API_ID" ] || [ -z "$TELEGRAM_API_HASH" ]; then
+            echo "::error title=Missing API credentials::TELEGRAM_API_ID/TELEGRAM_API_HASH не найдены! Убедись, что они созданы с точными именами TELEGRAM_API_ID и TELEGRAM_API_HASH в Environment 'tg' или в Repository secrets (либо передай их в workflow_dispatch)."
+            exit 1
+          else
+            echo "Custom TELEGRAM_API_ID/TELEGRAM_API_HASH detected (will override BuildVars.java)."
+          fi
+          python3 haikugram-fork/apply_haikugram_patch.py . \
+            --package "${{ github.event.inputs.package_id || 'org.haikugram.messenger' }}" \
+            --app-name "${{ github.event.inputs.app_name || 'haiku' }}" \
+            --single-abi "${{ github.event.inputs.target_abi || 'arm64-v8a' }}"
+          echo "--- Remaining applicationId lines ---"
+          grep -rnE "applicationId" TMessagesProj*/build.gradle* || true
+          echo "--- Remaining abiFilters/splits lines ---"
+          grep -rnE "abiFilters|armeabi-v7a|x86_64|arm64-v8a" TMessagesProj*/build.gradle* || true
+          echo "--- Verifying SettingsActivity Haiku entry ---"
+          grep -nE "99100|HaikuSettingsActivity" TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java || {
+            echo "::error title=SettingsActivity patch failed::HaikuSettingsActivity не был добавлен в SettingsActivity.java!"
+            exit 1
+          }
+          echo "--- Detected SettingCell.Factory.of signatures ---"
+          grep -rnE "static UItem of\(" TMessagesProj/src/main/java/org/telegram/ui/*SettingCell*.java TMessagesProj/src/main/java/org/telegram/ui/Cells/*SettingCell*.java 2>/dev/null | head -n 10 || true
+          echo "--- Verifying ProfileActivity ID, MentionsAdapter QR & ChatActivityEnterView fields ---"
+          grep -nE "haikuIdRow|HAIKU_PROFILE_ID_FALLBACK_HOOK|VIEW_TYPE_TEXT_DETAIL|updateRowsIds\(|updateRows\(|fillItems\(" TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java 2>/dev/null | head -n 20 || true
+          grep -nE "HAIKU_MENTIONS_ADAPTER|haikuForceShowQuickReplies|searchUsernameOrHashtag|needChangePanelVisibility" TMessagesProj/src/main/java/org/telegram/ui/Adapters/MentionsAdapter.java 2>/dev/null | head -n 20 || true
+          grep -nE "private .* (attachButton|attachLayout|sendButton|sendButtonContainer|messageEditText|recordAudioButton);" TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java 2>/dev/null | head -n 15 || true
+
+      - name: Ensure debug keystore exists
+        shell: bash
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=HaikuGram Debug,O=HaikuGram,C=US"
+          fi
+
+      - name: Build HaikuGram APK (single ABI, low disk, no debug symbols)
+        env:
+          ORG_GRADLE_JAVA_HOME: ${{ env.JAVA_HOME }}
+          GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8
+          CFLAGS: -g0
+          CXXFLAGS: -g0
+          TARGET_ABI: ${{ github.event.inputs.target_abi || 'arm64-v8a' }}
+        run: |
+          chmod +x ./gradlew
+          CORES=$(nproc)
+          export CMAKE_BUILD_PARALLEL_LEVEL="$CORES"
+          echo "Building target_abi=$TARGET_ABI with $CORES CPU cores..."
+          df -h
+
+          EXTRA_PROPS="-Pandroid.injected.testOnly=false"
+          if [ "$TARGET_ABI" != "all" ]; then
+            EXTRA_PROPS="-Pandroid.injected.build.abi=$TARGET_ABI -Pandroid.injected.testOnly=false"
+          fi
+
+          # Ensure testOnly=false in gradle.properties as well for AGP 8+
+          touch gradle.properties
+          if ! grep -q '^android\.injected\.testOnly=' gradle.properties; then
+            printf '\nandroid.injected.testOnly=false\n' >> gradle.properties
+          else
+            sed -i 's/^android\.injected\.testOnly=.*/android.injected.testOnly=false/' gradle.properties
+          fi
+
+          if [ -d "TMessagesProj_App" ]; then
+            TASK=":TMessagesProj_App:assembleAfatDebug"
+          else
+            TASK=":TMessagesProj:assembleAfatDebug"
+          fi
+
+          echo "Running Gradle task: $TASK $EXTRA_PROPS"
+          set -o pipefail
+          ./gradlew "$TASK" $EXTRA_PROPS \
+            --parallel --max-workers="$CORES" --no-daemon --stacktrace \
+            -x lint -x test 2>&1 | tee "$GITHUB_WORKSPACE/gradle-build.log"
+          echo "--- Produced APK files after build ---"
+          find . -type f -iname "*.apk" -ls || true
+          df -h
+
+      - name: Summarize Gradle errors (short output at end of log & Job Summary)
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          ws = pathlib.Path(os.environ.get("GITHUB_WORKSPACE", "."))
+          log_path = ws / "gradle-build.log"
+          out_path = ws / "haikugram-build-errors.txt"
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+
+          if not log_path.exists():
+              msg = "gradle-build.log not found (build step did not run).\n"
+              out_path.write_text(msg, encoding="utf-8")
+              print(msg)
+              raise SystemExit(0)
+
+          lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+          pat = re.compile(
+              r'(\berror:|\bcannot find symbol\b|\bsymbol:|\blocation:|'
+              r'\bFAILURE:|\* What went wrong:|HaikuGramConfig|HaikuSettingsActivity|'
+              r'BUILD FAILED|Compilation failed|incompatible types|'
+              r'method .* cannot be applied|package .* does not exist)',
+              re.IGNORECASE,
+          )
+          selected = []
+          seen = set()
+          for i, line in enumerate(lines):
+              if pat.search(line):
+                  for j in range(i, min(len(lines), i + 3)):
+                      item = lines[j].rstrip()
+                      if not item:
+                          continue
+                      if item not in seen:
+                          seen.add(item)
+                          selected.append(item)
+                      if j > i and not re.match(r'^\s*(symbol:|location:|\^|where:)', item):
+                          break
+
+          max_lines = 250
+          total_found = len(selected)
+          if total_found == 0:
+              body = "Ошибок компиляции Gradle (error / cannot find symbol) не найдено.\n"
+          else:
+              shown = selected[:max_lines]
+              body = "\n".join(shown) + "\n"
+              if total_found > max_lines:
+                  body += f"\n... и ещё {total_found - max_lines} строк(и) в полном логе (показаны первые {max_lines}).\n"
+
+          out_path.write_text(body, encoding="utf-8")
+          print("========== HAIKUGRAM GRADLE ERROR SUMMARY ==========")
+          print(body)
+          print("====================================================")
+
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as sf:
+                  sf.write("### HaikuGram — сводка ошибок Gradle\n\n")
+                  sf.write(f"Найдено уникальных строк ошибок: **{total_found}**\n\n")
+                  sf.write("```text\n")
+                  sf.write(body)
+                  sf.write("```\n")
+          PY
+
+      - name: Upload Gradle error summary artifact
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: haikugram-build-errors
+          path: haikugram-build-errors.txt
+          retention-days: 14
+          if-no-files-found: ignore
+
+      - name: Collect built APK
+        shell: bash
+        run: |
+          mkdir -p out_apk
+          echo "--- Searching all .apk files in repo ---"
+          find . -path "./out_apk" -prune -o -type f -iname "*.apk" -ls || true
+
+          i=0
+          while IFS= read -r -d '' apk; do
+            i=$((i+1))
+            base=$(basename "$apk")
+            if [ -e "out_apk/$base" ]; then
+              cp "$apk" "out_apk/${i}_${base}"
+            else
+              cp "$apk" "out_apk/$base"
+            fi
+          done < <(find . -path "./out_apk" -prune -o -type f -iname "*.apk" ! -iname "*androidTest*" ! -iname "*unaligned*" ! -path "*/test/*" -print0)
+
+          if [ -z "$(ls -A out_apk/)" ]; then
+            i=0
+            while IFS= read -r -d '' apk; do
+              i=$((i+1))
+              base=$(basename "$apk")
+              if [ -e "out_apk/$base" ]; then
+                cp "$apk" "out_apk/${i}_${base}"
+              else
+                cp "$apk" "out_apk/$base"
+              fi
+            done < <(find . -path "./out_apk" -prune -o -type f -iname "*.apk" -print0)
+          fi
+
+          ls -lh out_apk/
+          if [ -z "$(ls -A out_apk/)" ]; then
+            echo "--- Diagnostics: build outputs & intermediates ---"
+            find TMessagesProj*/build/outputs -maxdepth 5 2>/dev/null || true
+            find TMessagesProj*/build/intermediates/apk -maxdepth 5 2>/dev/null || true
+            find . -maxdepth 4 \( -iname "*.apk" -o -iname "*.aab" -o -iname "*.ap_" \) 2>/dev/null || true
+            echo "ERROR: No APK files were produced!"
+            exit 1
+          fi
+
+          AAPT=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name aapt -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$AAPT" ]; then
+            for f in out_apk/*.apk; do
+              echo "--- Checking $f ---"
+              "$AAPT" dump badging "$f" | grep -E "package:|application-label:|native-code:" | head -n 10 || true
+              if "$AAPT" dump xmltree "$f" AndroidManifest.xml | grep -q "testOnly.*0xffffffff"; then
+                echo "::warning title=testOnly APK::$f still has android:testOnly=true!"
+              else
+                echo "OK: $f is NOT testOnly."
+              fi
+            done
+          fi
+
+      - name: Upload HaikuGram APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HaikuGram-TelegramFork-APK
+          path: out_apk/*.apk
+          retention-days: 30

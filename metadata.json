@@ -1,0 +1,6 @@
+{
+  "name": "HaikuGram",
+  "description": "Telegram-клиент на базе TDLib с показом удалённых сообщений (50% прозрачность и иконка корзины в таймбаре).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

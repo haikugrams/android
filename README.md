@@ -1,11 +1,11 @@
-<div align="center">
+## HaikuGram for Android
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+<img height="92" alt="1000100701" src="https://github.com/user-attachments/assets/b60b2eee-ca89-47ae-a908-d5551d6215a9" />
 
-  <h1>Built with AI Studio</h2>
+***
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+**HaikuGram for Android** is an unofficial fork of Telegram Android. It does not use another fork as a base.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Disclaimer
 
-</div>
+**By using HaikuGram, you put your account at risk of being blocked**: HaikuGram contains features that violate Telegram's TOS.
