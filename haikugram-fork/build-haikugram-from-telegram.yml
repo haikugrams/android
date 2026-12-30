@@ -138,7 +138,8 @@ jobs:
           echo "--- Detected SettingCell.Factory.of signatures ---"
           grep -rnE "static UItem of\(" TMessagesProj/src/main/java/org/telegram/ui/*SettingCell*.java TMessagesProj/src/main/java/org/telegram/ui/Cells/*SettingCell*.java 2>/dev/null | head -n 10 || true
           echo "--- Verifying ProfileActivity ID, MentionsAdapter QR & ChatActivityEnterView fields ---"
-          grep -nE "haikuIdRow|HAIKU_PROFILE_ID_FALLBACK_HOOK|VIEW_TYPE_TEXT_DETAIL|updateRowsIds\(|updateRows\(|fillItems\(" TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java 2>/dev/null | head -n 20 || true
+          grep -nE "haikuIdRow|HAIKU_PROFILE_ID_FALLBACK_HOOK|VIEW_TYPE_TEXT_DETAIL|class ListAdapter|SelectionAdapter|onCreateViewHolder|onBindViewHolder|processOnClickOrPress|setOnItemClickListener|updateRowsIds\(|updateRows\(|fillItems\(|infoHeaderRow|infoStartRow" TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java 2>/dev/null | head -n 30 || true
+          grep -nE "setTitle\(|AppName|ensureHeaderBranded" TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java 2>/dev/null | head -n 15 || true
           grep -nE "HAIKU_MENTIONS_ADAPTER|haikuForceShowQuickReplies|searchUsernameOrHashtag|needChangePanelVisibility" TMessagesProj/src/main/java/org/telegram/ui/Adapters/MentionsAdapter.java 2>/dev/null | head -n 20 || true
           grep -nE "private .* (attachButton|attachLayout|sendButton|sendButtonContainer|messageEditText|recordAudioButton);" TMessagesProj/src/main/java/org/telegram/ui/Components/ChatActivityEnterView.java 2>/dev/null | head -n 15 || true
 

@@ -397,6 +397,59 @@ public final class HaikuGramConfig {
         }
     }
 
+    public static CharSequence brandCharSequence(CharSequence text) {
+        if (text == null || text.length() == 0) {
+            return text;
+        }
+        String s = text.toString();
+        String branded = brandText(s);
+        return s.equals(branded) ? text : branded;
+    }
+
+    public static void ensureHeaderBranded(View root) {
+        if (root == null) {
+            return;
+        }
+        if (root instanceof TextView) {
+            TextView tv = (TextView) root;
+            CharSequence cur = tv.getText();
+            if (cur != null) {
+                CharSequence next = brandCharSequence(cur);
+                if (next != cur && !TextUtils.equals(cur, next)) {
+                    tv.setText(next);
+                }
+            }
+            return;
+        }
+        String cn = root.getClass().getSimpleName();
+        if (cn.contains("SimpleTextView") || cn.contains("AnimatedTextView")) {
+            try {
+                Method gt = root.getClass().getMethod("getText");
+                Object curObj = gt.invoke(root);
+                if (curObj instanceof CharSequence) {
+                    CharSequence cur = (CharSequence) curObj;
+                    CharSequence next = brandCharSequence(cur);
+                    if (next != cur && !TextUtils.equals(cur, next)) {
+                        try {
+                            Method st = root.getClass().getMethod("setText", CharSequence.class);
+                            st.invoke(root, next);
+                        } catch (Throwable ignore) {
+                            Method st2 = root.getClass().getMethod("setText", CharSequence.class, boolean.class);
+                            st2.invoke(root, next, Boolean.FALSE);
+                        }
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                ensureHeaderBranded(vg.getChildAt(i));
+            }
+        }
+    }
+
     public static int getActiveFeatureCount() {
         int count = 0;
         if (isKeepDeletedEnabled()) count++;
@@ -727,11 +780,14 @@ public final class HaikuGramConfig {
         return false;
     }
 
-    // ---- ProfileActivity ID runtime fallback (shown ONLY if native haikuIdRow did not bind) ----
+    // ---- ProfileActivity ID runtime Info-card injector (NO floating pill; runs ONLY if native haikuIdRow did not bind) ----
+    private static final String HAIKU_INLINE_ID_TAG = "haiku_inline_id_row";
     private static final Map<Object, Boolean> PROFILE_ID_BOUND =
         Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
-    private static final Map<View, FrameLayout> PROFILE_ID_BADGES =
-        Collections.synchronizedMap(new WeakHashMap<View, FrameLayout>());
+    private static final Map<View, View> PROFILE_ID_INLINE_ROWS =
+        Collections.synchronizedMap(new WeakHashMap<View, View>());
+    private static final Map<View, Boolean> PROFILE_ID_LAYOUT_HOOKED =
+        Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
 
     public static void markProfileIdRowBound(Object profileActivity) {
         if (profileActivity == null) {
@@ -743,13 +799,20 @@ public final class HaikuGramConfig {
             if (ff != null) {
                 Object fv = ff.get(profileActivity);
                 if (fv instanceof View) {
-                    FrameLayout badge = PROFILE_ID_BADGES.get((View) fv);
-                    if (badge != null && badge.getVisibility() != View.GONE) {
-                        badge.setVisibility(View.GONE);
-                    }
+                    removeInlineProfileIdRow((View) fv);
                 }
             }
         } catch (Throwable ignore) {
+        }
+    }
+
+    private static void removeInlineProfileIdRow(View fragmentView) {
+        if (fragmentView == null) {
+            return;
+        }
+        View existing = PROFILE_ID_INLINE_ROWS.remove(fragmentView);
+        if (existing != null && existing.getParent() instanceof ViewGroup) {
+            ((ViewGroup) existing.getParent()).removeView(existing);
         }
     }
 
@@ -867,108 +930,249 @@ public final class HaikuGramConfig {
     }
 
     public static void attachProfileIdFallback(final View fragmentView, final Object profileActivity) {
-        if (!(fragmentView instanceof FrameLayout) || profileActivity == null) {
+        if (fragmentView == null || profileActivity == null) {
             return;
         }
-        final FrameLayout root = (FrameLayout) fragmentView;
-        final Context ctx = root.getContext();
-        if (ctx == null) {
-            return;
-        }
-        FrameLayout badge = PROFILE_ID_BADGES.get(root);
-        if (badge == null) {
-            badge = new FrameLayout(ctx);
-            badge.setClickable(true);
-            badge.setFocusable(true);
-            badge.setContentDescription("Скопировать ID");
-
-            GradientDrawable bg = new GradientDrawable();
-            bg.setColor(0xE81C2229);
-            bg.setCornerRadius(qrDp(ctx, 18));
-            bg.setStroke(Math.max(1, qrDp(ctx, 1)), 0x443E9AF5);
-            badge.setBackground(bg);
-            if (android.os.Build.VERSION.SDK_INT >= 21) {
-                badge.setElevation(qrDp(ctx, 6));
+        if (!Boolean.TRUE.equals(PROFILE_ID_LAYOUT_HOOKED.get(fragmentView))) {
+            PROFILE_ID_LAYOUT_HOOKED.put(fragmentView, Boolean.TRUE);
+            try {
+                final WeakReference<View> fvRef = new WeakReference<>(fragmentView);
+                final WeakReference<Object> paRef = new WeakReference<>(profileActivity);
+                fragmentView.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+                    View fv = fvRef.get();
+                    Object pa = paRef.get();
+                    if (fv != null && pa != null) {
+                        refreshProfileIdFallback(fv, pa);
+                    }
+                });
+            } catch (Throwable ignore) {
             }
-            badge.setPadding(qrDp(ctx, 14), qrDp(ctx, 9), qrDp(ctx, 14), qrDp(ctx, 9));
-            badge.setMinimumHeight(qrDp(ctx, 40));
-
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-
-            TextView prefixTv = new TextView(ctx);
-            prefixTv.setText("# ");
-            prefixTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            prefixTv.setTypeface(Typeface.DEFAULT_BOLD);
-            prefixTv.setTextColor(0xFF3E9AF5);
-            row.addView(prefixTv);
-
-            TextView valTv = new TextView(ctx);
-            valTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13.5f);
-            valTv.setTypeface(Typeface.DEFAULT_BOLD);
-            valTv.setTextColor(Color.WHITE);
-            valTv.setSingleLine(true);
-            row.addView(valTv);
-
-            badge.addView(row, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
-            ));
-
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM | Gravity.START
-            );
-            lp.leftMargin = qrDp(ctx, 14);
-            lp.bottomMargin = qrDp(ctx, 24);
-            badge.setVisibility(View.GONE);
-
-            root.addView(badge, lp);
-            PROFILE_ID_BADGES.put(root, badge);
         }
-
-        final FrameLayout finalBadge = badge;
-        refreshProfileIdFallback(root, profileActivity);
-        // Re-check slightly later after RecyclerView lays out (so native row wins if present)
+        refreshProfileIdFallback(fragmentView, profileActivity);
         try {
-            finalBadge.postDelayed(() -> refreshProfileIdFallback(root, profileActivity), 280L);
-            finalBadge.postDelayed(() -> refreshProfileIdFallback(root, profileActivity), 800L);
+            fragmentView.postDelayed(() -> refreshProfileIdFallback(fragmentView, profileActivity), 150L);
+            fragmentView.postDelayed(() -> refreshProfileIdFallback(fragmentView, profileActivity), 450L);
+            fragmentView.postDelayed(() -> refreshProfileIdFallback(fragmentView, profileActivity), 900L);
         } catch (Throwable ignore) {
         }
+    }
+
+    private static String extractHeaderTextLower(View v) {
+        if (v == null) {
+            return null;
+        }
+        CharSequence cs = null;
+        if (v instanceof TextView) {
+            cs = ((TextView) v).getText();
+        } else {
+            String cn = v.getClass().getSimpleName();
+            if (cn.contains("SimpleTextView") || cn.contains("HeaderCell") || cn.contains("AnimatedTextView")) {
+                try {
+                    Method m = v.getClass().getMethod("getText");
+                    Object r = m.invoke(v);
+                    if (r instanceof CharSequence) {
+                        cs = (CharSequence) r;
+                    }
+                } catch (Throwable ignore) {
+                }
+                if (cs == null) {
+                    try {
+                        Method m2 = v.getClass().getMethod("getTextView");
+                        Object tv = m2.invoke(v);
+                        if (tv instanceof TextView) {
+                            cs = ((TextView) tv).getText();
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                }
+            }
+        }
+        if (cs == null) {
+            return null;
+        }
+        return cs.toString().trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static boolean isInfoHeaderLabel(String lower) {
+        return "информация".equals(lower) || "info".equals(lower) || "данные".equals(lower) || "information".equals(lower);
+    }
+
+    private static View findInfoAnchorInTree(View root) {
+        if (root == null) {
+            return null;
+        }
+        String lower = extractHeaderTextLower(root);
+        if (lower != null && isInfoHeaderLabel(lower)) {
+            return root;
+        }
+        if (root instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) root;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View found = findInfoAnchorInTree(vg.getChildAt(i));
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isRecyclerLike(View v) {
+        if (v == null) {
+            return false;
+        }
+        Class<?> c = v.getClass();
+        while (c != null && c != Object.class) {
+            String n = c.getName();
+            if (n.contains("RecyclerView") || n.contains("RecyclerListView")) {
+                return true;
+            }
+            c = c.getSuperclass();
+        }
+        return false;
+    }
+
+    private static int resolveThemeColorSafe(String keyName, int fallback) {
+        try {
+            Class<?> themeCls = Class.forName("org.telegram.ui.ActionBar.Theme");
+            Field keyField = themeCls.getField(keyName);
+            int key = keyField.getInt(null);
+            Method getColor = themeCls.getMethod("getColor", int.class);
+            return (Integer) getColor.invoke(null, key);
+        } catch (Throwable ignore) {
+        }
+        return fallback;
+    }
+
+    private static LinearLayout buildInlineProfileIdRow(Context ctx, String value, String label, View.OnClickListener onClick) {
+        int primaryColor = resolveThemeColorSafe("key_windowBackgroundWhiteBlackText", 0xFFFFFFFF);
+        int secondaryColor = resolveThemeColorSafe("key_windowBackgroundWhiteGrayText2", 0xFF8E97A0);
+        int dividerColor = resolveThemeColorSafe("key_divider", 0x1FFFFFFF);
+
+        LinearLayout row = new LinearLayout(ctx);
+        row.setTag(HAIKU_INLINE_ID_TAG);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setMinimumHeight(qrDp(ctx, 60));
+        row.setContentDescription("Скопировать ID");
+        try {
+            TypedValue tv = new TypedValue();
+            if (ctx.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+                row.setBackgroundResource(tv.resourceId);
+            }
+        } catch (Throwable ignore) {
+        }
+
+        LinearLayout inner = new LinearLayout(ctx);
+        inner.setOrientation(LinearLayout.VERTICAL);
+        inner.setGravity(Gravity.CENTER_VERTICAL);
+        inner.setPadding(qrDp(ctx, 21), qrDp(ctx, 10), qrDp(ctx, 21), qrDp(ctx, 10));
+
+        TextView valTv = new TextView(ctx);
+        valTv.setTag("haiku_id_val");
+        valTv.setText(value);
+        valTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 16f);
+        valTv.setTextColor(primaryColor);
+        valTv.setSingleLine(true);
+        valTv.setEllipsize(TextUtils.TruncateAt.END);
+        inner.addView(valTv, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        TextView lblTv = new TextView(ctx);
+        lblTv.setTag("haiku_id_lbl");
+        lblTv.setText(label);
+        lblTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 13f);
+        lblTv.setTextColor(secondaryColor);
+        lblTv.setSingleLine(true);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        llp.topMargin = qrDp(ctx, 2);
+        inner.addView(lblTv, llp);
+
+        row.addView(inner, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        View divider = new View(ctx);
+        divider.setBackgroundColor(dividerColor);
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, qrDp(ctx, 0.5f))
+        );
+        dlp.leftMargin = qrDp(ctx, 21);
+        row.addView(divider, dlp);
+
+        row.setOnClickListener(onClick);
+        return row;
     }
 
     public static void refreshProfileIdFallback(View fragmentView, final Object profileActivity) {
         if (fragmentView == null || profileActivity == null) {
             return;
         }
-        FrameLayout badge = PROFILE_ID_BADGES.get(fragmentView);
-        if (badge == null) {
-            return;
-        }
         if (getIdDisplayMode() == ID_MODE_HIDE || Boolean.TRUE.equals(PROFILE_ID_BOUND.get(profileActivity))) {
-            badge.setVisibility(View.GONE);
+            removeInlineProfileIdRow(fragmentView);
             return;
         }
         final Object[] chatHolder = new Object[1];
         final long[] ids = resolveProfileEntityIds(profileActivity, chatHolder);
         String formatted = formatProfileId(ids[0], ids[1], chatHolder[0]);
         if (formatted == null || formatted.isEmpty()) {
-            badge.setVisibility(View.GONE);
+            removeInlineProfileIdRow(fragmentView);
             return;
         }
         String lbl = getProfileIdLabel();
-        try {
-            if (badge.getChildCount() > 0 && badge.getChildAt(0) instanceof LinearLayout) {
-                LinearLayout row = (LinearLayout) badge.getChildAt(0);
-                if (row.getChildCount() >= 2 && row.getChildAt(1) instanceof TextView) {
-                    ((TextView) row.getChildAt(1)).setText(lbl + ": " + formatted);
-                }
-            }
-        } catch (Throwable ignore) {
+        View.OnClickListener clickListener = v -> copyProfileId(v.getContext(), ids[0], ids[1], chatHolder[0]);
+
+        View existing = PROFILE_ID_INLINE_ROWS.get(fragmentView);
+        if (existing != null && existing.getParent() instanceof ViewGroup) {
+            TextView valTv = existing.findViewWithTag("haiku_id_val");
+            TextView lblTv = existing.findViewWithTag("haiku_id_lbl");
+            if (valTv != null) valTv.setText(formatted);
+            if (lblTv != null) lblTv.setText(lbl);
+            existing.setOnClickListener(clickListener);
+            existing.setVisibility(View.VISIBLE);
+            return;
         }
-        badge.setOnClickListener(v -> copyProfileId(v.getContext(), ids[0], ids[1], chatHolder[0]));
-        badge.setVisibility(View.VISIBLE);
-        badge.bringToFront();
+
+        View infoAnchor = findInfoAnchorInTree(fragmentView);
+        if (infoAnchor == null) {
+            return;
+        }
+
+        // Walk upward to find a vertical LinearLayout card that encloses the "Информация" header (never a RecyclerView or root)
+        View childUnderCard = infoAnchor;
+        LinearLayout targetCard = null;
+        while (childUnderCard.getParent() instanceof ViewGroup) {
+            ViewGroup parent = (ViewGroup) childUnderCard.getParent();
+            if (parent == fragmentView || isRecyclerLike(parent)) {
+                break;
+            }
+            if (parent instanceof LinearLayout && ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL) {
+                targetCard = (LinearLayout) parent;
+                break;
+            }
+            childUnderCard = parent;
+        }
+        if (targetCard == null) {
+            return;
+        }
+
+        // Guard against duplicate insertion
+        if (targetCard.findViewWithTag(HAIKU_INLINE_ID_TAG) != null) {
+            View found = targetCard.findViewWithTag(HAIKU_INLINE_ID_TAG);
+            PROFILE_ID_INLINE_ROWS.put(fragmentView, found);
+            return;
+        }
+        int idx = targetCard.indexOfChild(childUnderCard);
+        int insertAt = idx >= 0 ? Math.min(idx + 1, targetCard.getChildCount()) : targetCard.getChildCount();
+        LinearLayout idRow = buildInlineProfileIdRow(targetCard.getContext(), formatted, lbl, clickListener);
+        targetCard.addView(idRow, insertAt, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        PROFILE_ID_INLINE_ROWS.put(fragmentView, idRow);
     }
 
     // ---- Quick Replies (Быстрые ответы) ----
@@ -1513,7 +1717,9 @@ public final class HaikuGramConfig {
             return null;
         }
         String cn = root.getClass().getSimpleName();
-        if ((cn.contains("Mention") || cn.contains("Command")) && cn.contains("Container") && root.getVisibility() == View.VISIBLE && root.getHeight() > 0) {
+        boolean isMentionsName = (cn.contains("Mention") || cn.contains("Command"))
+            && (cn.contains("Container") || cn.contains("Panel") || cn.contains("Popup") || cn.contains("View") || cn.contains("List"));
+        if (isMentionsName && root.getVisibility() == View.VISIBLE && root.getAlpha() > 0.01f) {
             return root;
         }
         if (root instanceof ViewGroup) {
@@ -1526,6 +1732,49 @@ public final class HaikuGramConfig {
             }
         }
         return null;
+    }
+
+    private static View findNativeMentionsFieldView(Object chatActivity) {
+        if (chatActivity == null) {
+            return null;
+        }
+        String[] fieldNames = new String[]{
+            "mentionContainer",
+            "mentionsContainer",
+            "mentionsContainerView",
+            "mentionListView",
+            "commandsContainer",
+            "botCommandsMenuContainer"
+        };
+        for (String name : fieldNames) {
+            Object v = readObjectField(chatActivity, name);
+            if (v instanceof View) {
+                View view = (View) v;
+                if (view.getVisibility() == View.VISIBLE && view.getAlpha() > 0.01f) {
+                    return view;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int getNativeMentionsItemCount(Object chatActivity) {
+        if (chatActivity == null) {
+            return 0;
+        }
+        Object adapter = readObjectField(chatActivity, "mentionsAdapter");
+        if (adapter == null) {
+            return 0;
+        }
+        try {
+            Method m = adapter.getClass().getMethod("getItemCount");
+            Object res = m.invoke(adapter);
+            if (res instanceof Number) {
+                return ((Number) res).intValue();
+            }
+        } catch (Throwable ignore) {
+        }
+        return 0;
     }
 
     private static int resolvePanelIconColor() {
@@ -1553,8 +1802,22 @@ public final class HaikuGramConfig {
         return true;
     }
 
-    private static boolean isNativeMentionsContainerVisible(View root) {
+    private static boolean isNativeMentionsContainerVisible(View root, Object chatActivity) {
+        if (findNativeMentionsFieldView(chatActivity) != null) {
+            return true;
+        }
         return findMentionsContainer(root) != null;
+    }
+
+    private static boolean isNativeMentionsActive(QuickReplyOverlayState state) {
+        if (state == null) {
+            return false;
+        }
+        Object chat = state.chatRef.get();
+        if (getNativeMentionsItemCount(chat) > 0) {
+            return true;
+        }
+        return isNativeMentionsContainerVisible(state.contentRef.get(), chat);
     }
 
     private static boolean tryTriggerNativeMentionsQr(Object chatActivity, CharSequence text) {
@@ -1981,34 +2244,32 @@ public final class HaikuGramConfig {
                         if (seq != state.slashCheckSeq || state.suppressWatch || !isQuickRepliesSlashActive()) {
                             return;
                         }
-                        FrameLayout cv = state.contentRef.get();
-                        if (cv == null) {
-                            return;
-                        }
-                        if (isNativeMentionsContainerVisible(cv)) {
+                        if (isNativeMentionsActive(state)) {
                             hideSlashPopup(state);
                             return;
                         }
-                        // Ask MentionsAdapter directly to show native quick replies panel
+                        // Ask MentionsAdapter directly to show native quick replies panel (e.g. DMs without bots)
                         boolean invoked = tryTriggerNativeMentionsQr(state.chatRef.get(), snapshot);
                         if (invoked) {
+                            hideSlashPopup(state);
                             et.postDelayed(() -> {
                                 if (seq != state.slashCheckSeq || state.suppressWatch) {
                                     return;
                                 }
-                                FrameLayout cv2 = state.contentRef.get();
-                                if (cv2 != null && isNativeMentionsContainerVisible(cv2)) {
+                                if (isNativeMentionsActive(state)) {
                                     hideSlashPopup(state);
                                 } else {
                                     updateQuickReplyOverlayLayout(state);
                                     updateSlashPopup(state, query);
                                 }
-                            }, 50L);
-                        } else {
+                            }, 140L);
+                        } else if (!isNativeMentionsActive(state)) {
                             updateQuickReplyOverlayLayout(state);
                             updateSlashPopup(state, query);
+                        } else {
+                            hideSlashPopup(state);
                         }
-                    }, 50L);
+                    }, 140L);
                 } catch (Throwable ignore) {
                 }
             }
@@ -2092,7 +2353,7 @@ public final class HaikuGramConfig {
                 hideSlashPopup(state);
             } else if (!NATIVE_MENTIONS_PATCHED) {
                 updateSlashPopup(state, q);
-            } else if (isNativeMentionsContainerVisible(fragmentView)) {
+            } else if (isNativeMentionsActive(state)) {
                 hideSlashPopup(state);
             }
         }
@@ -2106,6 +2367,10 @@ public final class HaikuGramConfig {
     }
 
     private static void updateSlashPopup(final QuickReplyOverlayState state, String query) {
+        if (NATIVE_MENTIONS_PATCHED && isNativeMentionsActive(state)) {
+            hideSlashPopup(state);
+            return;
+        }
         FrameLayout cv = state.contentRef.get();
         if (cv == null) {
             return;
@@ -5816,6 +6081,20 @@ def patch_locale_controller(root: Path) -> None:
                 None,
                 False,
             ),
+            (
+                r'public\s+static\s+String\s+getString\s*\(\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                "getString",
+                "getStringIntHaikuRaw",
+                lambda p1, _: f"public static String getString(int {p1}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringIntHaikuRaw({p1})); }}",
+                True,
+            ),
+            (
+                r'public\s+static\s+String\s+getString\s*\(\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                "getString",
+                "getStringKeyIntHaikuRaw",
+                lambda p1, p2: f"public static String getString(String {p1}, int {p2}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringKeyIntHaikuRaw({p1}, {p2})); }}",
+                True,
+            ),
         ]
 
         branding_changed = False
@@ -5872,6 +6151,98 @@ def patch_locale_controller(root: Path) -> None:
     if changed:
         path.write_text(text, encoding="utf-8")
 
+
+def patch_action_bar(root: Path) -> None:
+    """Brand any ActionBar.setTitle(...) call so top headers show 'haiku' instead of 'Telegram'."""
+    path = root / "TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java"
+    if not path.exists():
+        print("[HaikuGram] Warning: ActionBar.java not found — header branding skipped.")
+        return
+    text = path.read_text(encoding="utf-8")
+    if "brandCharSequence(" in text:
+        print("[HaikuGram] ActionBar.java already patched for header branding.")
+        return
+
+    edits = []
+    for sig in [
+        r'public\s+void\s+setTitle\s*\(\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*(?:final\s+)?CharSequence\s+(\w+)\s*\)\s*\{',
+        r'public\s+void\s+setTitle\s*\(\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*(?:final\s+)?CharSequence\s+(\w+)\s*,\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*(?:final\s+)?Drawable\s+\w+\s*\)\s*\{',
+    ]:
+        blk = find_method_block(text, sig)
+        if blk:
+            _, open_brace, _, m = blk
+            var = m.group(1)
+            edits.append((
+                open_brace + 1,
+                f"\n        {var} = org.telegram.messenger.HaikuGramConfig.brandCharSequence({var});\n",
+            ))
+    if not edits:
+        print("[HaikuGram] Warning: ActionBar.setTitle() anchors not matched.")
+        return
+    for offset, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
+        text = text[:offset] + snippet + text[offset:]
+    path.write_text(text, encoding="utf-8")
+    print(f"[HaikuGram] ActionBar.java: hooked {len(edits)} setTitle() overload(s) for 'haiku' branding")
+
+
+def patch_dialogs_activity_header(root: Path) -> None:
+    """Ensure the main chat list header always renders 'haiku' instead of 'Telegram'."""
+    path = root / "TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java"
+    if not path.exists():
+        print("[HaikuGram] Warning: DialogsActivity.java not found — header check skipped.")
+        return
+    text = path.read_text(encoding="utf-8")
+    if "ensureHeaderBranded(" in text:
+        print("[HaikuGram] DialogsActivity.java already patched for header branding.")
+        return
+
+    changed = False
+    new_text = re.sub(
+        r'(setTitle\s*\(\s*)"(?:Telegram|Телеграм)"(\s*\))',
+        r'\1"haiku"\2',
+        text,
+    )
+    new_text = re.sub(
+        r'(setText\s*\(\s*)"(?:Telegram|Телеграм)"(\s*(?:,|\)))',
+        r'\1"haiku"\2',
+        new_text,
+    )
+    if new_text != text:
+        text = new_text
+        changed = True
+
+    edits = []
+    res_blk = find_method_block(text, r'(?:public|protected)\s+void\s+onResume\s*\(\s*\)\s*\{')
+    if res_blk:
+        _, res_open, res_close, _ = res_blk
+        res_body = text[res_open + 1:res_close]
+        sup_m = re.search(r'super\.onResume\s*\(\s*\)\s*;', res_body)
+        ins_pos = (res_open + 1 + sup_m.end()) if sup_m else (res_open + 1)
+        edits.append((
+            ins_pos,
+            "\n        org.telegram.messenger.HaikuGramConfig.ensureHeaderBranded(actionBar);\n",
+        ))
+    cv_blk = find_method_block(text, r'(?:public|protected)\s+View\s+createView\s*\(\s*(?:final\s+)?Context\s+\w+\s*\)\s*\{')
+    if cv_blk:
+        _, cv_open, cv_close, _ = cv_blk
+        cv_body = text[cv_open + 1:cv_close]
+        idx = cv_body.rfind("return fragmentView;")
+        if idx != -1:
+            edits.append((
+                cv_open + 1 + idx,
+                "org.telegram.messenger.HaikuGramConfig.ensureHeaderBranded(actionBar);\n        ",
+            ))
+
+    if edits:
+        for offset, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
+            text = text[:offset] + snippet + text[offset:]
+        changed = True
+
+    if changed:
+        path.write_text(text, encoding="utf-8")
+        print("[HaikuGram] DialogsActivity.java: patched main top header to 'haiku'")
+    else:
+        print("[HaikuGram] Warning: DialogsActivity.java header anchors not matched.")
 
 
 def patch_package_id(root: Path, package_id: str) -> None:
@@ -7823,16 +8194,84 @@ def patch_profile_activity(root: Path) -> None:
 
         native_edits = []
         cls_match = re.search(r'\bpublic\s+class\s+ProfileActivity\b[^{]*\{', text)
-        upd_blk = find_method_block(text, r'(?:private|public|protected)?\s*void\s+(?:updateRowsIds|updateRows)\s*\(\s*\)\s*\{')
-        la_match = re.search(r'\b(?:private|public|protected|final)?\s*class\s+ListAdapter\b[^{]*\{', text)
+        upd_blk = find_method_block(text, r'(?:private|public|protected)?\s*void\s+(?:updateRowsIds|updateRows|updateList)\s*\(\s*\)\s*\{')
+        la_match = re.search(
+            r'\b(?:(?:private|public|protected|final|static)\s+)*class\s+(?:ListAdapter\b[^{]*|\w+\s+extends\s+RecyclerListView\.SelectionAdapter\b[^{]*)\{',
+            text,
+        )
 
-        if not (vt_const and has_ids and cls_match and upd_blk and la_match):
-            _dump_diag(
-                f"ProfileActivity native ListAdapter anchors incomplete "
-                f"(vt={vt_const}, ids={has_ids}, cls={bool(cls_match)}, upd={bool(upd_blk)}, la={bool(la_match)}) — using runtime ID pill fallback."
+        if not (has_ids and cls_match and upd_blk and la_match):
+            # Secondary strategy: UniversalAdapter / fillItems (if ProfileActivity migrated in Telegram 13.5+)
+            fill_blk = find_method_block(
+                text,
+                r'(?:(?:private|public|protected)\s+)?void\s+fillItems\s*\(\s*(?:final\s+)?ArrayList<UItem>\s+(\w+)\s*,\s*(?:final\s+)?UniversalAdapter\s+\w+\s*\)\s*\{',
             )
+            click_blk = find_method_block(
+                text,
+                r'(?:(?:private|public|protected)\s+)?void\s+onClick\s*\(\s*(?:final\s+)?UItem\s+(\w+)[^)]*\)\s*\{',
+            )
+            uitem_path = root / "TMessagesProj/src/main/java/org/telegram/ui/Components/UItem.java"
+            uitem_has_custom_2 = False
+            if uitem_path.exists():
+                utext = uitem_path.read_text(encoding="utf-8")
+                uitem_has_custom_2 = bool(re.search(
+                    r'public\s+static\s+UItem\s+asCustom\s*\(\s*(?:final\s+)?int\s+\w+\s*,\s*(?:final\s+)?View\s+\w+\s*\)',
+                    utext,
+                ))
+            if fill_blk and click_blk and cls_match and has_ids and uitem_has_custom_2:
+                _, f_open, f_close, f_m = fill_blk
+                items_var = f_m.group(1)
+                f_body = text[f_open + 1:f_close]
+                add_calls = _collect_add_calls(f_body, items_var)
+                ins_at = -1
+                ins_ind = "        "
+                for start, end, ind, inner in add_calls:
+                    if re.search(r'(Info|Phone|Username|AccountInfo|UserInfo)', inner, re.IGNORECASE):
+                        ins_at = f_open + 1 + end
+                        ins_ind = ind or "        "
+                        break
+                if ins_at == -1 and add_calls:
+                    start, end, ind, _ = add_calls[0]
+                    ins_at = f_open + 1 + end
+                    ins_ind = ind or "        "
+                if ins_at != -1:
+                    _, c_open, _, c_m = click_blk
+                    item_var = c_m.group(1)
+                    u_snippet = (
+                        f"\n{ins_ind}if (org.telegram.messenger.HaikuGramConfig.getIdDisplayMode() != org.telegram.messenger.HaikuGramConfig.ID_MODE_HIDE && (userId != 0 || chatId != 0)) {{\n"
+                        f"{ins_ind}    String _hid = org.telegram.messenger.HaikuGramConfig.formatProfileId(userId, chatId, {chat_expr});\n"
+                        f"{ins_ind}    String _hlbl = org.telegram.messenger.HaikuGramConfig.getProfileIdLabel();\n"
+                        f"{ins_ind}    if (_hid != null && !_hid.isEmpty()) {{\n"
+                        f"{ins_ind}        org.telegram.ui.Cells.TextDetailCell _hcell = new org.telegram.ui.Cells.TextDetailCell(getParentActivity() != null ? getParentActivity() : getContext());\n"
+                        f"{ins_ind}        _hcell.setTextAndValue(_hid, _hlbl, true);\n"
+                        f"{ins_ind}        {items_var}.add(UItem.asCustom(99101, _hcell));\n"
+                        f"{ins_ind}        org.telegram.messenger.HaikuGramConfig.markProfileIdRowBound(this);\n"
+                        f"{ins_ind}    }}\n"
+                        f"{ins_ind}}}\n"
+                    )
+                    c_snippet = (
+                        f"\n        if ({item_var} != null && {item_var}.id == 99101) {{\n"
+                        f"            org.telegram.messenger.HaikuGramConfig.copyProfileId(getParentActivity(), userId, chatId, {chat_expr});\n"
+                        f"            return;\n"
+                        f"        }}\n"
+                    )
+                    edits.append((ins_at, u_snippet))
+                    edits.append((c_open + 1, c_snippet))
+                    native_patched = True
+                    print("[HaikuGram] ProfileActivity: added copyable ID row via UniversalAdapter/fillItems.")
+                else:
+                    _dump_diag("ProfileActivity UniversalAdapter fillItems had no matching insertion point — using Info-card runtime injector.")
+            else:
+                _dump_diag(
+                    f"ProfileActivity native ListAdapter anchors incomplete "
+                    f"(vt={vt_const}, ids={has_ids}, cls={bool(cls_match)}, upd={bool(upd_blk)}, la={bool(la_match)}, "
+                    f"fill={bool(fill_blk)}, custom2={uitem_has_custom_2}) — using Info-card runtime injector."
+                )
         else:
-            native_edits.append((cls_match.end(), "\n    private int haikuIdRow = -1;\n"))
+            use_custom_vt = vt_const is None
+            effective_vt = "HAIKU_VIEW_TYPE_ID" if use_custom_vt else vt_const
+            vt_decl = "    private static final int HAIKU_VIEW_TYPE_ID = 99101;\n" if use_custom_vt else ""
+            native_edits.append((cls_match.end(), f"\n    private int haikuIdRow = -1;\n{vt_decl}"))
             _, upd_open, upd_close, _ = upd_blk
             upd_body = text[upd_open + 1:upd_close]
             native_edits.append((upd_open + 1, "\n        haikuIdRow = -1;\n"))
@@ -7842,8 +8281,12 @@ def patch_profile_activity(root: Path) -> None:
             for lbl, pat in [
                 ("infoHeaderRow", r'(?:^|[;{]\s*)([ \t]*)(infoHeaderRow\s*=\s*rowCount\+\+;)'),
                 ("infoStartRow", r'(?:^|[;{]\s*)([ \t]*)(infoStartRow\s*=\s*rowCount\s*;)'),
+                ("userInfoRow", r'(?:^|[;{]\s*)([ \t]*)(userInfoRow\s*=\s*rowCount\+\+;)'),
+                ("channelInfoRow", r'(?:^|[;{]\s*)([ \t]*)(channelInfoRow\s*=\s*rowCount\+\+;)'),
                 ("phoneRow", r'(?:^|[;{]\s*)([ \t]*)(phoneRow\s*=\s*rowCount\+\+;)'),
                 ("usernameRow", r'(?:^|[;{]\s*)([ \t]*)(usernameRow\s*=\s*rowCount\+\+;)'),
+                ("bioRow", r'(?:^|[;{]\s*)([ \t]*)(bioRow\s*=\s*rowCount\+\+;)'),
+                ("locationRow", r'(?:^|[;{]\s*)([ \t]*)(locationRow\s*=\s*rowCount\+\+;)'),
             ]:
                 info_anchor = re.search(pat, upd_body, re.MULTILINE)
                 if info_anchor:
@@ -7901,10 +8344,25 @@ def patch_profile_activity(root: Path) -> None:
                     la_body,
                     rf'public\s+void\s+onBindViewHolder\s*\(\s*{ann}(?:final\s+)?(?:RecyclerView\.)?ViewHolder\s+(\w+)\s*,\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
                 )
-                if vt_blk and en_blk and bd_blk:
+                cvh_blk = None
+                if use_custom_vt:
+                    cvh_blk = find_method_block(
+                        la_body,
+                        rf'public\s+(?:RecyclerView\.)?ViewHolder\s+onCreateViewHolder\s*\(\s*{ann}(?:final\s+)?ViewGroup\s+(\w+)\s*,\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
+                    )
+                if vt_blk and en_blk and bd_blk and (not use_custom_vt or cvh_blk):
+                    if use_custom_vt and cvh_blk:
+                        _, cvh_open, _, cvh_m = cvh_blk
+                        cvh_parent, cvh_type = cvh_m.group(1), cvh_m.group(2)
+                        native_edits.append((
+                            la_base + cvh_open + 1,
+                            f"\n            if ({cvh_type} == HAIKU_VIEW_TYPE_ID) {{\n"
+                            f"                return new org.telegram.ui.Components.RecyclerListView.Holder(new org.telegram.ui.Cells.TextDetailCell({cvh_parent}.getContext()));\n"
+                            f"            }}\n",
+                        ))
                     _, vt_open, _, vt_m = vt_blk
                     vt_pos = vt_m.group(1)
-                    native_edits.append((la_base + vt_open + 1, f"\n            if (haikuIdRow >= 0 && {vt_pos} == haikuIdRow) {{\n                return {vt_const};\n            }}\n"))
+                    native_edits.append((la_base + vt_open + 1, f"\n            if (haikuIdRow >= 0 && {vt_pos} == haikuIdRow) {{\n                return {effective_vt};\n            }}\n"))
                     _, en_open, _, en_m = en_blk
                     en_holder = en_m.group(1)
                     native_edits.append((la_base + en_open + 1, f"\n            if (haikuIdRow >= 0 && {en_holder}.getAdapterPosition() == haikuIdRow) {{\n                return true;\n            }}\n"))
@@ -7927,10 +8385,10 @@ def patch_profile_activity(root: Path) -> None:
                     )
                     native_edits.append((la_base + bd_open + 1, bind_code))
 
-                    # Click handler (processOnClickOrPress, lambda, or anonymous OnItemClickListener)
+                    # Click handler (processOnClickOrPress int or View+int, any *.setOnItemClickListener lambda, or anonymous OnItemClickListener)
                     for lbl, sig, ret_stmt in [
-                        ("processOnClickOrPress:bool", rf'(?:private|public|protected)\s+boolean\s+processOnClickOrPress\s*\(\s*{ann}(?:final\s+)?int\s+(\w+)\b[^{{]*\{{', "return true;"),
-                        ("processOnClickOrPress:void", rf'(?:private|public|protected)\s+void\s+processOnClickOrPress\s*\(\s*{ann}(?:final\s+)?int\s+(\w+)\b[^{{]*\{{', "return;"),
+                        ("processOnClickOrPress:bool", rf'(?:private|public|protected)\s+boolean\s+processOnClickOrPress\s*\(\s*(?:{ann}(?:final\s+)?(?:android\.view\.)?View\s+\w+\s*,\s*)?{ann}(?:final\s+)?int\s+(\w+)\b[^{{]*\{{', "return true;"),
+                        ("processOnClickOrPress:void", rf'(?:private|public|protected)\s+void\s+processOnClickOrPress\s*\(\s*(?:{ann}(?:final\s+)?(?:android\.view\.)?View\s+\w+\s*,\s*)?{ann}(?:final\s+)?int\s+(\w+)\b[^{{]*\{{', "return;"),
                     ]:
                         cb = find_method_block(text, sig)
                         if cb:
@@ -7948,7 +8406,7 @@ def patch_profile_activity(root: Path) -> None:
                             break
                     if not la_ok:
                         lm = re.search(
-                            r'listView\.setOnItemClickListener\s*\(\s*\(\s*(?:[\w.]+\s+)?\w+\s*,\s*(?:[\w.]+\s+)?(\w+)(?:\s*,\s*(?:[\w.]+\s+)?\w+\s*,\s*(?:[\w.]+\s+)?\w+)?\s*\)\s*->\s*\{',
+                            r'\b\w*[lL]istView\.setOnItemClickListener\s*\(\s*\(\s*(?:[\w.]+\s+)?\w+\s*,\s*(?:[\w.]+\s+)?(\w+)(?:\s*,\s*(?:[\w.]+\s+)?\w+\s*,\s*(?:[\w.]+\s+)?\w+)?\s*\)\s*->\s*\{',
                             text,
                         )
                         if lm:
@@ -7984,14 +8442,14 @@ def patch_profile_activity(root: Path) -> None:
                 native_patched = True
                 print(
                     f"[HaikuGram] ProfileActivity: added copyable ID / Bot API ID row "
-                    f"(anchor={anchor_label}, fallback={fb_label}, vt={vt_const}, cell={cell_hint}, click={click_label})."
+                    f"(anchor={anchor_label}, fallback={fb_label}, vt={effective_vt}, cell={cell_hint}, click={click_label})."
                 )
             else:
-                _dump_diag("ProfileActivity ListAdapter methods/click handler incomplete — using runtime ID pill fallback.")
+                _dump_diag("ProfileActivity ListAdapter methods/click handler incomplete — using Info-card runtime injector.")
 
     edits.extend(fallback_edits)
     if not edits:
-        _dump_diag("ProfileActivity: neither native ListAdapter nor createView fallback matched.")
+        _dump_diag("ProfileActivity: neither native ListAdapter/fillItems nor createView fallback matched.")
         return
 
     for offset, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
@@ -7999,7 +8457,7 @@ def patch_profile_activity(root: Path) -> None:
 
     path.write_text(text, encoding="utf-8")
     if fallback_edits and not native_patched:
-        print("[HaikuGram] ProfileActivity: installed guaranteed runtime ID badge fallback in createView/onResume.")
+        print("[HaikuGram] ProfileActivity: installed Info-card runtime ID injector in createView/onResume.")
 
 
 def verify_patch_results(root: Path) -> None:
@@ -8023,6 +8481,8 @@ def verify_patch_results(root: Path) -> None:
         ("SettingsActivity.java (row+click)", root / "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", "HaikuSettingsActivity", True),
         ("LocaleController.java (branding)", root / "TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java", "brandText(", False),
         ("LocaleController.java (seconds)", root / "TMessagesProj/src/main/java/org/telegram/messenger/LocaleController.java", "isShowSecondsInClockEnabled", False),
+        ("ActionBar.java (branding)", root / "TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java", "brandCharSequence(", False),
+        ("DialogsActivity.java (header)", root / "TMessagesProj/src/main/java/org/telegram/ui/DialogsActivity.java", "ensureHeaderBranded(", False),
         ("ProfileActivity.java (ID row)", root / "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", "haikuIdRow", False),
         ("ProfileActivity.java (phone mask)", root / "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", "HaikuGramConfig.maskPhone(", False),
         ("SettingsActivity.java (phone mask)", root / "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", "HaikuGramConfig.maskPhone(", False),
@@ -8070,6 +8530,8 @@ def main() -> None:
     patch_logo(root)
     patch_branding(root, args.app_name)
     patch_locale_controller(root)
+    patch_action_bar(root)
+    patch_dialogs_activity_header(root)
     patch_package_id(root, args.package)
     patch_abi_filters(root, args.single_abi)
     patch_build_vars(root, args.api_id, args.api_hash)
