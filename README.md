@@ -2,6 +2,11 @@
 
 <img height="92" alt="1000100701" src="https://github.com/user-attachments/assets/b60b2eee-ca89-47ae-a908-d5551d6215a9" />
 
+<br>
+<br>
+
+<img height="33" alt="Banner" src="https://github.com/user-attachments/assets/e4d10dbe-b34b-4fbd-ad7b-c31b4e84b1d8" />
+
 ***
 
 **HaikuGram for Android** is an unofficial fork of Telegram Android. It does not use another fork as a base.
@@ -18,6 +23,7 @@
 - Anti-Delete Messages (❗TOS): Shows deleted messages by saving them to a local database stored on your smartphone
 - Ghost Mode (❗TOS): Hides online
 - Local Premium: Allows you to send custom emojis without premium. Visible only to you.
+- ID Display: Displays ID of user/group/channel
 
 ## How to build
 
