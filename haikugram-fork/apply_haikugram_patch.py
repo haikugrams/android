@@ -4224,10 +4224,21 @@ public final class HaikuGramConfig {
             }
         } catch (Throwable ignore) {
         }
+        boolean layoutUpdated = false;
         try {
-            Method gl = msgObj.getClass().getMethod("generateLayout", TLRPC.User.class);
-            gl.invoke(msgObj, new Object[]{null});
+            for (Method m : msgObj.getClass().getMethods()) {
+                if ("generateLayout".equals(m.getName())) {
+                    Class<?>[] pts = m.getParameterTypes();
+                    if (pts.length == 1 && !pts[0].isPrimitive()) {
+                        m.invoke(msgObj, new Object[]{null});
+                        layoutUpdated = true;
+                        break;
+                    }
+                }
+            }
         } catch (Throwable ignore) {
+        }
+        if (!layoutUpdated) {
             try {
                 Method rm = msgObj.getClass().getMethod("resetLayout");
                 rm.invoke(msgObj);
