@@ -33,7 +33,7 @@ git clone https://github.com/haikugrams/android
 
 ## Important: About forks
 
-The MIT license allows forking the project with attribution. For attribution, please use this banner in README.md.
+The MIT license allows forking the project, preserving the license and text. But additionally for attribution, please use this banner in README.md.
 
 <img height="78" alt="Haiku Attribution Banner" src="https://github.com/user-attachments/assets/2837dbfa-c910-4f1a-83bb-77e0e01131a9" />
 
