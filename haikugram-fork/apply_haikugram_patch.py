@@ -253,6 +253,17 @@ public final class HaikuGramConfig {
     private static final String KEY_QUICK_REPLIES_ENABLED = "quick_replies_enabled";
     private static final String KEY_QUICK_REPLIES_LIST = "quick_replies_list";
     private static final String KEY_QUICK_REPLIES_MODE = "quick_replies_mode";
+    private static final String KEY_TRANSLATE_BUTTON = "translate_button_enabled";
+    private static final String KEY_TRANSLATE_WHOLE_CHAT = "translate_whole_chat";
+    private static final String KEY_TRANSLATE_PROVIDER = "translate_provider";
+    private static final String KEY_TRANSLATE_TARGET_LANG = "translate_target_lang";
+    private static final String KEY_TRANSLATE_SKIP_LANGS = "translate_skip_langs";
+    private static final String KEY_ZALGO_FILTER = "zalgo_filter";
+
+    public static final String TRANSLATE_PROVIDER_GOOGLE = "google";
+    public static final String TRANSLATE_PROVIDER_YANDEX = "yandex";
+    public static final String TRANSLATE_PROVIDER_MICROSOFT = "microsoft";
+    public static final String TRANSLATE_LANG_APP = "app";
 
     public static final int ID_MODE_HIDE = 0;
     public static final int ID_MODE_TELEGRAM_API = 1;
@@ -287,6 +298,12 @@ public final class HaikuGramConfig {
     private static volatile boolean copyPlusEnabled = true;
     private static volatile boolean quickRepliesEnabled = false;
     private static volatile int quickRepliesMode = QR_MODE_BOTH;
+    private static volatile boolean translateButtonEnabled = true;
+    private static volatile boolean translateWholeChatEnabled = false;
+    private static volatile String translateProvider = TRANSLATE_PROVIDER_GOOGLE;
+    private static volatile String translateTargetLang = TRANSLATE_LANG_APP;
+    private static volatile Set<String> translateSkipLangs = null;
+    private static volatile boolean zalgoFilterEnabled = false;
 
     private static final Object LOCK = new Object();
     @SuppressWarnings("unchecked")
@@ -322,6 +339,13 @@ public final class HaikuGramConfig {
                         copyPlusEnabled = prefs.getBoolean(KEY_COPY_PLUS, true);
                         quickRepliesEnabled = prefs.getBoolean(KEY_QUICK_REPLIES_ENABLED, false);
                         quickRepliesMode = prefs.getInt(KEY_QUICK_REPLIES_MODE, QR_MODE_BOTH);
+                        translateButtonEnabled = prefs.getBoolean(KEY_TRANSLATE_BUTTON, true);
+                        translateWholeChatEnabled = prefs.getBoolean(KEY_TRANSLATE_WHOLE_CHAT, false);
+                        translateProvider = prefs.getString(KEY_TRANSLATE_PROVIDER, TRANSLATE_PROVIDER_GOOGLE);
+                        translateTargetLang = prefs.getString(KEY_TRANSLATE_TARGET_LANG, TRANSLATE_LANG_APP);
+                        String rawSkip = prefs.getString(KEY_TRANSLATE_SKIP_LANGS, "ru");
+                        translateSkipLangs = parseSkipLangs(rawSkip);
+                        zalgoFilterEnabled = prefs.getBoolean(KEY_ZALGO_FILTER, false);
                         prefsLoaded = true;
                     }
                 }
@@ -397,16 +421,46 @@ public final class HaikuGramConfig {
         }
     }
 
+    private static final Map<View, Boolean> HEADER_BRAND_HOOKED =
+        Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+
     public static CharSequence brandCharSequence(CharSequence text) {
         if (text == null || text.length() == 0) {
             return text;
         }
         String s = text.toString();
+        String trimmed = s.trim();
+        if ("Telegram".equalsIgnoreCase(trimmed)
+                || "Телеграм".equalsIgnoreCase(trimmed)
+                || "Telegram Beta".equalsIgnoreCase(trimmed)
+                || "Телеграм Бета".equalsIgnoreCase(trimmed)) {
+            return APP_BRAND;
+        }
         String branded = brandText(s);
         return s.equals(branded) ? text : branded;
     }
 
-    public static void ensureHeaderBranded(View root) {
+    public static void ensureHeaderBranded(final View root) {
+        if (root == null) {
+            return;
+        }
+        applyHeaderBrandPass(root);
+        if (!Boolean.TRUE.equals(HEADER_BRAND_HOOKED.get(root))) {
+            HEADER_BRAND_HOOKED.put(root, Boolean.TRUE);
+            try {
+                final WeakReference<View> ref = new WeakReference<>(root);
+                root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+                    View v = ref.get();
+                    if (v != null) {
+                        applyHeaderBrandPass(v);
+                    }
+                });
+            } catch (Throwable ignore) {
+            }
+        }
+    }
+
+    private static void applyHeaderBrandPass(View root) {
         if (root == null) {
             return;
         }
@@ -445,7 +499,7 @@ public final class HaikuGramConfig {
         if (root instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) root;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                ensureHeaderBranded(vg.getChildAt(i));
+                applyHeaderBrandPass(vg.getChildAt(i));
             }
         }
     }
@@ -1132,6 +1186,9 @@ public final class HaikuGramConfig {
             TextView lblTv = existing.findViewWithTag("haiku_id_lbl");
             if (valTv != null) valTv.setText(formatted);
             if (lblTv != null) lblTv.setText(lbl);
+            if (valTv == null && lblTv == null && existing instanceof TextView) {
+                ((TextView) existing).setText(lbl + ": " + formatted);
+            }
             existing.setOnClickListener(clickListener);
             existing.setVisibility(View.VISIBLE);
             return;
@@ -1142,12 +1199,19 @@ public final class HaikuGramConfig {
             return;
         }
 
-        // Walk upward to find a vertical LinearLayout card that encloses the "Информация" header (never a RecyclerView or root)
+        // Strategy 1: vertical LinearLayout card enclosing the "Информация" header -> full native two-line row
         View childUnderCard = infoAnchor;
         LinearLayout targetCard = null;
+        ViewGroup headerCellItem = null;
         while (childUnderCard.getParent() instanceof ViewGroup) {
             ViewGroup parent = (ViewGroup) childUnderCard.getParent();
-            if (parent == fragmentView || isRecyclerLike(parent)) {
+            if (isRecyclerLike(parent)) {
+                if (childUnderCard instanceof ViewGroup) {
+                    headerCellItem = (ViewGroup) childUnderCard;
+                }
+                break;
+            }
+            if (parent == fragmentView) {
                 break;
             }
             if (parent instanceof LinearLayout && ((LinearLayout) parent).getOrientation() == LinearLayout.VERTICAL) {
@@ -1156,23 +1220,58 @@ public final class HaikuGramConfig {
             }
             childUnderCard = parent;
         }
-        if (targetCard == null) {
+        if (targetCard != null) {
+            if (targetCard.findViewWithTag(HAIKU_INLINE_ID_TAG) != null) {
+                View found = targetCard.findViewWithTag(HAIKU_INLINE_ID_TAG);
+                PROFILE_ID_INLINE_ROWS.put(fragmentView, found);
+                return;
+            }
+            int idx = targetCard.indexOfChild(childUnderCard);
+            int insertAt = idx >= 0 ? Math.min(idx + 1, targetCard.getChildCount()) : targetCard.getChildCount();
+            LinearLayout idRow = buildInlineProfileIdRow(targetCard.getContext(), formatted, lbl, clickListener);
+            targetCard.addView(idRow, insertAt, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ));
+            PROFILE_ID_INLINE_ROWS.put(fragmentView, idRow);
             return;
         }
 
-        // Guard against duplicate insertion
-        if (targetCard.findViewWithTag(HAIKU_INLINE_ID_TAG) != null) {
-            View found = targetCard.findViewWithTag(HAIKU_INLINE_ID_TAG);
-            PROFILE_ID_INLINE_ROWS.put(fragmentView, found);
-            return;
+        // Strategy 2: flat RecyclerView (HeaderCell is a direct child) -> right-aligned copyable chip inside the "Информация" header itself
+        if (headerCellItem instanceof FrameLayout) {
+            FrameLayout hc = (FrameLayout) headerCellItem;
+            View dup = hc.findViewWithTag(HAIKU_INLINE_ID_TAG);
+            if (dup != null) {
+                PROFILE_ID_INLINE_ROWS.put(fragmentView, dup);
+                return;
+            }
+            Context hctx = hc.getContext();
+            int accent = resolveThemeColorSafe("key_windowBackgroundWhiteBlueHeader", 0xFF3E9AF5);
+            TextView chip = new TextView(hctx);
+            chip.setTag(HAIKU_INLINE_ID_TAG);
+            chip.setText(lbl + ": " + formatted);
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setTextColor(accent);
+            chip.setSingleLine(true);
+            chip.setEllipsize(TextUtils.TruncateAt.END);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            chip.setPadding(qrDp(hctx, 10), qrDp(hctx, 4), qrDp(hctx, 10), qrDp(hctx, 4));
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setColor(0x223E9AF5);
+            cbg.setCornerRadius(qrDp(hctx, 10));
+            chip.setBackground(cbg);
+            chip.setClickable(true);
+            chip.setFocusable(true);
+            chip.setContentDescription("Скопировать ID");
+            chip.setOnClickListener(clickListener);
+            FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.END | Gravity.CENTER_VERTICAL
+            );
+            clp.rightMargin = qrDp(hctx, 16);
+            hc.addView(chip, clp);
+            PROFILE_ID_INLINE_ROWS.put(fragmentView, chip);
         }
-        int idx = targetCard.indexOfChild(childUnderCard);
-        int insertAt = idx >= 0 ? Math.min(idx + 1, targetCard.getChildCount()) : targetCard.getChildCount();
-        LinearLayout idRow = buildInlineProfileIdRow(targetCard.getContext(), formatted, lbl, clickListener);
-        targetCard.addView(idRow, insertAt, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        PROFILE_ID_INLINE_ROWS.put(fragmentView, idRow);
     }
 
     // ---- Quick Replies (Быстрые ответы) ----
@@ -1712,6 +1811,26 @@ public final class HaikuGramConfig {
         return null;
     }
 
+    private static boolean isVisiblyOpenPopup(View v) {
+        if (v == null || v.getVisibility() != View.VISIBLE) {
+            return false;
+        }
+        Context ctx = v.getContext();
+        int minH = ctx != null ? qrDp(ctx, 28) : 28;
+        int minW = ctx != null ? qrDp(ctx, 48) : 48;
+        if (v.getHeight() < minH || v.getWidth() < minW) {
+            return false;
+        }
+        if (v.getAlpha() < 0.1f) {
+            return false;
+        }
+        int slack = ctx != null ? qrDp(ctx, 4) : 4;
+        if (v.getTranslationY() >= v.getHeight() - slack) {
+            return false;
+        }
+        return true;
+    }
+
     private static View findMentionsContainer(View root) {
         if (root == null) {
             return null;
@@ -1719,7 +1838,7 @@ public final class HaikuGramConfig {
         String cn = root.getClass().getSimpleName();
         boolean isMentionsName = (cn.contains("Mention") || cn.contains("Command"))
             && (cn.contains("Container") || cn.contains("Panel") || cn.contains("Popup") || cn.contains("View") || cn.contains("List"));
-        if (isMentionsName && root.getVisibility() == View.VISIBLE && root.getAlpha() > 0.01f) {
+        if (isMentionsName && isVisiblyOpenPopup(root)) {
             return root;
         }
         if (root instanceof ViewGroup) {
@@ -1748,33 +1867,11 @@ public final class HaikuGramConfig {
         };
         for (String name : fieldNames) {
             Object v = readObjectField(chatActivity, name);
-            if (v instanceof View) {
-                View view = (View) v;
-                if (view.getVisibility() == View.VISIBLE && view.getAlpha() > 0.01f) {
-                    return view;
-                }
+            if (v instanceof View && isVisiblyOpenPopup((View) v)) {
+                return (View) v;
             }
         }
         return null;
-    }
-
-    private static int getNativeMentionsItemCount(Object chatActivity) {
-        if (chatActivity == null) {
-            return 0;
-        }
-        Object adapter = readObjectField(chatActivity, "mentionsAdapter");
-        if (adapter == null) {
-            return 0;
-        }
-        try {
-            Method m = adapter.getClass().getMethod("getItemCount");
-            Object res = m.invoke(adapter);
-            if (res instanceof Number) {
-                return ((Number) res).intValue();
-            }
-        } catch (Throwable ignore) {
-        }
-        return 0;
     }
 
     private static int resolvePanelIconColor() {
@@ -1813,11 +1910,7 @@ public final class HaikuGramConfig {
         if (state == null) {
             return false;
         }
-        Object chat = state.chatRef.get();
-        if (getNativeMentionsItemCount(chat) > 0) {
-            return true;
-        }
-        return isNativeMentionsContainerVisible(state.contentRef.get(), chat);
+        return isNativeMentionsContainerVisible(state.contentRef.get(), state.chatRef.get());
     }
 
     private static boolean tryTriggerNativeMentionsQr(Object chatActivity, CharSequence text) {
@@ -2248,28 +2341,25 @@ public final class HaikuGramConfig {
                             hideSlashPopup(state);
                             return;
                         }
-                        // Ask MentionsAdapter directly to show native quick replies panel (e.g. DMs without bots)
                         boolean invoked = tryTriggerNativeMentionsQr(state.chatRef.get(), snapshot);
-                        if (invoked) {
-                            hideSlashPopup(state);
-                            et.postDelayed(() -> {
-                                if (seq != state.slashCheckSeq || state.suppressWatch) {
-                                    return;
-                                }
-                                if (isNativeMentionsActive(state)) {
-                                    hideSlashPopup(state);
-                                } else {
-                                    updateQuickReplyOverlayLayout(state);
-                                    updateSlashPopup(state, query);
-                                }
-                            }, 140L);
-                        } else if (!isNativeMentionsActive(state)) {
-                            updateQuickReplyOverlayLayout(state);
-                            updateSlashPopup(state, query);
-                        } else {
-                            hideSlashPopup(state);
-                        }
-                    }, 140L);
+                        et.postDelayed(() -> {
+                            if (seq != state.slashCheckSeq || state.suppressWatch || !isQuickRepliesSlashActive()) {
+                                return;
+                            }
+                            if (isNativeMentionsActive(state)) {
+                                hideSlashPopup(state);
+                            } else {
+                                updateQuickReplyOverlayLayout(state);
+                                updateSlashPopup(state, query);
+                            }
+                        }, invoked ? 90L : 20L);
+                        // Extra safety pass: if a bot slash panel finishes animating open slightly later, hide fallback popup
+                        et.postDelayed(() -> {
+                            if (seq == state.slashCheckSeq && isNativeMentionsActive(state)) {
+                                hideSlashPopup(state);
+                            }
+                        }, 300L);
+                    }, 90L);
                 } catch (Throwable ignore) {
                 }
             }
@@ -3733,6 +3823,691 @@ public final class HaikuGramConfig {
         }
     }
 
+    // ---- Zalgo Filter & Translation Engine (Google / Yandex / Microsoft) ----
+    public static final String[][] TELEGRAM_LANGUAGES = new String[][]{
+        {"en", "Английский (English)"},
+        {"ru", "Русский (Русский)"},
+        {"be", "Белорусский (Беларуская)"},
+        {"uk", "Украинский (Українська)"},
+        {"kk", "Казахский (Қазақша)"},
+        {"uz", "Узбекский (Oʻzbek)"},
+        {"az", "Азербайджанский (Azərbaycan)"},
+        {"hy", "Армянский (Հայերեն)"},
+        {"ka", "Грузинский (ქართული)"},
+        {"de", "Немецкий (Deutsch)"},
+        {"fr", "Французский (Français)"},
+        {"es", "Испанский (Español)"},
+        {"it", "Итальянский (Italiano)"},
+        {"pt", "Португальский (Português)"},
+        {"nl", "Нидерландский (Nederlands)"},
+        {"pl", "Польский (Polski)"},
+        {"cs", "Чешский (Čeština)"},
+        {"sk", "Словацкий (Slovenčina)"},
+        {"sl", "Словенский (Slovenščina)"},
+        {"hr", "Хорватский (Hrvatski)"},
+        {"sr", "Сербский (Српски)"},
+        {"bg", "Болгарский (Български)"},
+        {"ro", "Румынский (Română)"},
+        {"hu", "Венгерский (Magyar)"},
+        {"el", "Греческий (Ελληνικά)"},
+        {"tr", "Турецкий (Türkçe)"},
+        {"ar", "Арабский (العربية)"},
+        {"fa", "Персидский (فارسی)"},
+        {"he", "Иврит (עברית)"},
+        {"hi", "Хинди (हिन्दी)"},
+        {"bn", "Бенгальский (বাংলা)"},
+        {"ur", "Урду (اردو)"},
+        {"ta", "Тамильский (தமிழ்)"},
+        {"te", "Телугу (తెలుగు)"},
+        {"ml", "Малаялам (മലയാളം)"},
+        {"th", "Тайский (ไทย)"},
+        {"vi", "Вьетнамский (Tiếng Việt)"},
+        {"id", "Индонезийский (Bahasa Indonesia)"},
+        {"ms", "Малайский (Bahasa Melayu)"},
+        {"tl", "Филиппинский (Filipino)"},
+        {"zh-CN", "Китайский упр. (简体中文)"},
+        {"zh-TW", "Китайский трад. (繁體中文)"},
+        {"ja", "Японский (日本語)"},
+        {"ko", "Корейский (한국어)"},
+        {"sv", "Шведский (Svenska)"},
+        {"da", "Датский (Dansk)"},
+        {"no", "Норвежский (Norsk)"},
+        {"fi", "Финский (Suomi)"},
+        {"et", "Эстонский (Eesti)"},
+        {"lv", "Латышский (Latviešu)"},
+        {"lt", "Литовский (Lietuvių)"},
+        {"ca", "Каталанский (Català)"},
+        {"eu", "Баскский (Euskara)"},
+        {"gl", "Галисийский (Galego)"},
+        {"sq", "Албанский (Shqip)"},
+        {"mk", "Македонский (Македонски)"},
+        {"bs", "Боснийский (Bosanski)"},
+        {"is", "Исландский (Íslenska)"},
+        {"ga", "Ирландский (Gaeilge)"},
+        {"cy", "Валлийский (Cymraeg)"},
+        {"mt", "Мальтийский (Malti)"},
+        {"sw", "Суахили (Kiswahili)"},
+        {"af", "Африкаанс (Afrikaans)"},
+        {"am", "Амхарский (አማርኛ)"},
+        {"mn", "Монгольский (Монгол)"},
+        {"ky", "Киргизский (Кыргызча)"},
+        {"tg", "Таджикский (Тоҷикӣ)"},
+        {"tk", "Туркменский (Türkmen)"},
+        {"ne", "Непальский (नेपाली)"},
+        {"si", "Сингальский (සිංහල)"},
+        {"km", "Кхмерский (ខ្មែរ)"},
+        {"lo", "Лаосский (ລາວ)"},
+        {"my", "Бирманский (မြန်မာ)"},
+        {"eo", "Эсперанто (Esperanto)"},
+        {"la", "Латинский (Latina)"}
+    };
+
+    private static final java.util.concurrent.ExecutorService TRANSLATE_EXEC =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+    private static final Map<String, String> TRANSLATE_CACHE =
+        Collections.synchronizedMap(new java.util.LinkedHashMap<String, String>(128, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > 256;
+            }
+        });
+    private static final Map<String, CharSequence> ORIGINAL_MSG_TEXTS =
+        Collections.synchronizedMap(new HashMap<String, CharSequence>());
+    private static final Set<String> TRANSLATED_MSG_KEYS =
+        Collections.synchronizedSet(new HashSet<String>());
+    private static final Set<String> INFLIGHT_TRANSLATE_KEYS =
+        Collections.synchronizedSet(new HashSet<String>());
+    private static final Set<String> SKIPPED_AUTO_KEYS =
+        Collections.synchronizedSet(new HashSet<String>());
+    private static volatile String cachedEdgeToken;
+    private static volatile long cachedEdgeTokenTime;
+
+    private static Set<String> parseSkipLangs(String raw) {
+        Set<String> set = new HashSet<>();
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String part : raw.split(",")) {
+                String c = part.trim();
+                if (!c.isEmpty()) {
+                    set.add(c);
+                }
+            }
+        }
+        return set;
+    }
+
+    public static boolean isZalgoFilterEnabled() {
+        ensurePrefsLoaded();
+        return zalgoFilterEnabled;
+    }
+
+    public static void setZalgoFilterEnabled(boolean enabled) {
+        synchronized (LOCK) {
+            zalgoFilterEnabled = enabled;
+            prefsLoaded = true;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_ZALGO_FILTER, enabled).apply();
+            }
+        }
+    }
+
+    private static boolean isZalgoMark(char c) {
+        int type = Character.getType(c);
+        return type == Character.NON_SPACING_MARK
+            || type == Character.ENCLOSING_MARK
+            || (c >= 0x0300 && c <= 0x036F)
+            || (c >= 0x1AB0 && c <= 0x1AFF)
+            || (c >= 0x1DC0 && c <= 0x1DFF)
+            || (c >= 0x20D0 && c <= 0x20FF)
+            || (c >= 0xFE20 && c <= 0xFE2F)
+            || (c >= 0x0483 && c <= 0x0489);
+    }
+
+    public static String stripZalgo(String input) {
+        if (input == null || input.length() < 3) {
+            return input;
+        }
+        StringBuilder sb = null;
+        int runMarks = 0;
+        int runZwf = 0;
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            boolean drop = false;
+            if (isZalgoMark(c)) {
+                runMarks++;
+                if (runMarks > 2) {
+                    drop = true;
+                }
+            } else if (c == '\u200B' || c == '\u200C' || c == '\u200E' || c == '\u200F') {
+                runZwf++;
+                if (runZwf > 2) {
+                    drop = true;
+                }
+            } else {
+                runMarks = 0;
+                runZwf = 0;
+            }
+            if (drop) {
+                if (sb == null) {
+                    sb = new StringBuilder(input.length());
+                    sb.append(input, 0, i);
+                }
+            } else if (sb != null) {
+                sb.append(c);
+            }
+        }
+        return sb != null ? sb.toString() : input;
+    }
+
+    public static CharSequence stripZalgoCharSequence(CharSequence input) {
+        if (!isZalgoFilterEnabled() || input == null || input.length() < 3) {
+            return input;
+        }
+        String orig = input.toString();
+        String clean = stripZalgo(orig);
+        return clean.equals(orig) ? input : clean;
+    }
+
+    public static boolean isTranslateButtonEnabled() {
+        ensurePrefsLoaded();
+        return translateButtonEnabled;
+    }
+
+    public static void setTranslateButtonEnabled(boolean enabled) {
+        synchronized (LOCK) {
+            translateButtonEnabled = enabled;
+            prefsLoaded = true;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_TRANSLATE_BUTTON, enabled).apply();
+            }
+        }
+    }
+
+    public static boolean isTranslateWholeChatEnabled() {
+        ensurePrefsLoaded();
+        return translateWholeChatEnabled;
+    }
+
+    public static void setTranslateWholeChatEnabled(boolean enabled) {
+        synchronized (LOCK) {
+            translateWholeChatEnabled = enabled;
+            prefsLoaded = true;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putBoolean(KEY_TRANSLATE_WHOLE_CHAT, enabled).apply();
+            }
+        }
+    }
+
+    public static String getTranslateProvider() {
+        ensurePrefsLoaded();
+        return translateProvider != null ? translateProvider : TRANSLATE_PROVIDER_GOOGLE;
+    }
+
+    public static void setTranslateProvider(String provider) {
+        String norm = TRANSLATE_PROVIDER_GOOGLE;
+        if (TRANSLATE_PROVIDER_YANDEX.equals(provider)) {
+            norm = TRANSLATE_PROVIDER_YANDEX;
+        } else if (TRANSLATE_PROVIDER_MICROSOFT.equals(provider)) {
+            norm = TRANSLATE_PROVIDER_MICROSOFT;
+        }
+        synchronized (LOCK) {
+            translateProvider = norm;
+            prefsLoaded = true;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putString(KEY_TRANSLATE_PROVIDER, norm).apply();
+            }
+        }
+    }
+
+    public static int getTranslateProviderIndex() {
+        String p = getTranslateProvider();
+        if (TRANSLATE_PROVIDER_YANDEX.equals(p)) return 1;
+        if (TRANSLATE_PROVIDER_MICROSOFT.equals(p)) return 2;
+        return 0;
+    }
+
+    public static String getTranslateProviderLabel() {
+        String p = getTranslateProvider();
+        if (TRANSLATE_PROVIDER_YANDEX.equals(p)) return "Yandex";
+        if (TRANSLATE_PROVIDER_MICROSOFT.equals(p)) return "Microsoft";
+        return "Google";
+    }
+
+    public static String getTranslateTargetLang() {
+        ensurePrefsLoaded();
+        return translateTargetLang != null && !translateTargetLang.isEmpty() ? translateTargetLang : TRANSLATE_LANG_APP;
+    }
+
+    public static void setTranslateTargetLang(String code) {
+        String norm = (code == null || code.trim().isEmpty()) ? TRANSLATE_LANG_APP : code.trim();
+        synchronized (LOCK) {
+            translateTargetLang = norm;
+            prefsLoaded = true;
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putString(KEY_TRANSLATE_TARGET_LANG, norm).apply();
+            }
+        }
+    }
+
+    public static String resolveEffectiveTargetLang() {
+        String code = getTranslateTargetLang();
+        if (!TRANSLATE_LANG_APP.equals(code)) {
+            return code;
+        }
+        try {
+            String lang = Locale.getDefault().getLanguage();
+            if (lang != null && !lang.isEmpty()) {
+                return lang;
+            }
+        } catch (Throwable ignore) {
+        }
+        return "ru";
+    }
+
+    public static String getLanguageName(String code) {
+        if (TRANSLATE_LANG_APP.equals(code)) {
+            return "Язык приложения";
+        }
+        for (String[] pair : TELEGRAM_LANGUAGES) {
+            if (pair[0].equalsIgnoreCase(code)) {
+                int idx = pair[1].indexOf(" (");
+                return idx > 0 ? pair[1].substring(0, idx) : pair[1];
+            }
+        }
+        return code != null ? code : "Русский";
+    }
+
+    public static Set<String> getTranslateSkipLangs() {
+        ensurePrefsLoaded();
+        if (translateSkipLangs == null) {
+            Set<String> def = new HashSet<>();
+            def.add("ru");
+            return def;
+        }
+        return new HashSet<>(translateSkipLangs);
+    }
+
+    public static void toggleTranslateSkipLang(String code) {
+        if (code == null || code.trim().isEmpty()) {
+            return;
+        }
+        String norm = code.trim();
+        synchronized (LOCK) {
+            ensurePrefsLoaded();
+            if (translateSkipLangs == null) {
+                translateSkipLangs = new HashSet<>();
+                translateSkipLangs.add("ru");
+            }
+            if (translateSkipLangs.contains(norm)) {
+                translateSkipLangs.remove(norm);
+            } else {
+                translateSkipLangs.add(norm);
+            }
+            StringBuilder sb = new StringBuilder();
+            for (String c : translateSkipLangs) {
+                if (sb.length() > 0) sb.append(',');
+                sb.append(c);
+            }
+            SharedPreferences prefs = getPrefs();
+            if (prefs != null) {
+                prefs.edit().putString(KEY_TRANSLATE_SKIP_LANGS, sb.toString()).apply();
+            }
+        }
+    }
+
+    public static String getTranslateSkipLangsSummary() {
+        Set<String> set = getTranslateSkipLangs();
+        if (set.isEmpty()) {
+            return "Нет";
+        }
+        if (set.size() == 1) {
+            return getLanguageName(set.iterator().next());
+        }
+        if (set.size() == 2) {
+            List<String> names = new ArrayList<>();
+            for (String c : set) names.add(getLanguageName(c));
+            return names.get(0) + ", " + names.get(1);
+        }
+        return set.size() + " яз.";
+    }
+
+    private static String msgTranslateKey(Object msgObj) {
+        if (msgObj == null) {
+            return null;
+        }
+        try {
+            Method gdi = msgObj.getClass().getMethod("getDialogId");
+            Method gi = msgObj.getClass().getMethod("getId");
+            Object d = gdi.invoke(msgObj);
+            Object id = gi.invoke(msgObj);
+            return String.valueOf(d) + ":" + String.valueOf(id);
+        } catch (Throwable ignore) {
+            return null;
+        }
+    }
+
+    public static String getTranslateMenuLabel(Object msgObj) {
+        String key = msgTranslateKey(msgObj);
+        return (key != null && TRANSLATED_MSG_KEYS.contains(key)) ? "Показать оригинал" : "Перевести";
+    }
+
+    private static String readMessageRawText(Object msgObj) {
+        if (msgObj == null) {
+            return "";
+        }
+        Object owner = readObjectField(msgObj, "messageOwner");
+        if (owner != null) {
+            Object msgStr = readObjectField(owner, "message");
+            if (msgStr instanceof String && !((String) msgStr).trim().isEmpty()) {
+                return (String) msgStr;
+            }
+        }
+        Object mt = readObjectField(msgObj, "messageText");
+        if (mt instanceof CharSequence && mt.toString().trim().length() > 0) {
+            return mt.toString();
+        }
+        return "";
+    }
+
+    private static void applyMessageDisplayText(Object msgObj, CharSequence newText) {
+        if (msgObj == null || newText == null) {
+            return;
+        }
+        try {
+            Field f = findFieldInHierarchy(msgObj.getClass(), "messageText");
+            if (f != null) {
+                f.set(msgObj, newText);
+            }
+        } catch (Throwable ignore) {
+        }
+        try {
+            Method gl = msgObj.getClass().getMethod("generateLayout", TLRPC.User.class);
+            gl.invoke(msgObj, new Object[]{null});
+        } catch (Throwable ignore) {
+            try {
+                Method rm = msgObj.getClass().getMethod("resetLayout");
+                rm.invoke(msgObj);
+            } catch (Throwable ignore2) {
+            }
+        }
+    }
+
+    private static void refreshChatView(Object chatActivity, View optionalCell) {
+        if (optionalCell != null) {
+            try {
+                optionalCell.post(() -> {
+                    try {
+                        optionalCell.invalidate();
+                        optionalCell.requestLayout();
+                        android.view.ViewParent parent = optionalCell.getParent();
+                        if (parent != null && parent.getClass().getName().contains("RecyclerView")) {
+                            Method ga = parent.getClass().getMethod("getAdapter");
+                            Object ad = ga.invoke(parent);
+                            if (ad != null) {
+                                ad.getClass().getMethod("notifyDataSetChanged").invoke(ad);
+                            }
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                });
+            } catch (Throwable ignore) {
+            }
+        }
+        if (chatActivity == null) {
+            return;
+        }
+        try {
+            Object list = readObjectField(chatActivity, "chatListView");
+            if (list != null) {
+                Method ga = list.getClass().getMethod("getAdapter");
+                Object ad = ga.invoke(list);
+                if (ad != null) {
+                    ad.getClass().getMethod("notifyDataSetChanged").invoke(ad);
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static String httpGetText(String urlStr) throws Exception {
+        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(urlStr).openConnection();
+        conn.setConnectTimeout(7000);
+        conn.setReadTimeout(7000);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+        int code = conn.getResponseCode();
+        java.io.InputStream is = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+        StringBuilder sb = new StringBuilder();
+        if (is != null) {
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(is, "UTF-8"));
+            String line;
+            while ((line = br.readLine()) != null) {
+                sb.append(line);
+            }
+            br.close();
+        }
+        if (code < 200 || code >= 300) {
+            throw new IllegalStateException("HTTP " + code);
+        }
+        return sb.toString();
+    }
+
+    private static String[] performHttpTranslate(String text, String targetLang, String provider) throws Exception {
+        String encoded = java.net.URLEncoder.encode(text, "UTF-8");
+        if (TRANSLATE_PROVIDER_YANDEX.equals(provider)) {
+            String url = "https://translate.yandex.net/api/v1/tr.json/translate?srv=android&lang=" + java.net.URLEncoder.encode(targetLang, "UTF-8") + "&text=" + encoded;
+            String body = httpGetText(url);
+            JSONObject obj = new JSONObject(body);
+            JSONArray arr = obj.getJSONArray("text");
+            StringBuilder out = new StringBuilder();
+            for (int i = 0; i < arr.length(); i++) {
+                if (i > 0) out.append('\n');
+                out.append(arr.optString(i, ""));
+            }
+            String langPair = obj.optString("lang", "");
+            String detected = langPair.contains("-") ? langPair.substring(0, langPair.indexOf('-')) : "";
+            return new String[]{out.toString(), detected};
+        }
+        if (TRANSLATE_PROVIDER_MICROSOFT.equals(provider)) {
+            long now = System.currentTimeMillis();
+            if (cachedEdgeToken == null || now - cachedEdgeTokenTime > 480000L) {
+                cachedEdgeToken = httpGetText("https://edge.microsoft.com/translate/auth").trim();
+                cachedEdgeTokenTime = now;
+            }
+            String url = "https://api-edge.cognitive.microsofttranslator.com/translate?from=&to=" + java.net.URLEncoder.encode(targetLang, "UTF-8") + "&api-version=3.0";
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(7000);
+            conn.setReadTimeout(7000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + cachedEdgeToken);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            JSONArray reqArr = new JSONArray();
+            JSONObject item = new JSONObject();
+            item.put("Text", text);
+            reqArr.put(item);
+            byte[] payload = reqArr.toString().getBytes("UTF-8");
+            java.io.OutputStream os = conn.getOutputStream();
+            os.write(payload);
+            os.close();
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new IllegalStateException("HTTP " + code);
+            }
+            java.io.BufferedReader br = new java.io.BufferedReader(new java.io.InputStreamReader(conn.getInputStream(), "UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            br.close();
+            JSONArray resp = new JSONArray(sb.toString());
+            JSONObject first = resp.getJSONObject(0);
+            String detected = first.has("detectedLanguage") ? first.getJSONObject("detectedLanguage").optString("language", "") : "";
+            String translated = first.getJSONArray("translations").getJSONObject(0).getString("text");
+            return new String[]{translated, detected};
+        }
+        // Default: Google Translate public endpoint
+        String url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=" + java.net.URLEncoder.encode(targetLang, "UTF-8") + "&dt=t&q=" + encoded;
+        String body = httpGetText(url);
+        JSONArray root = new JSONArray(body);
+        JSONArray segs = root.getJSONArray(0);
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < segs.length(); i++) {
+            JSONArray seg = segs.optJSONArray(i);
+            if (seg != null && !seg.isNull(0)) {
+                out.append(seg.optString(0, ""));
+            }
+        }
+        String detected = root.length() > 2 && !root.isNull(2) ? root.optString(2, "") : "";
+        return new String[]{out.toString(), detected};
+    }
+
+    public static void handleTranslateMenuClick(final Object chatActivity, final Object msgObj) {
+        if (msgObj == null) {
+            return;
+        }
+        final String key = msgTranslateKey(msgObj);
+        final Context ctx = ApplicationLoader.applicationContext;
+        if (key == null) {
+            return;
+        }
+        if (TRANSLATED_MSG_KEYS.contains(key)) {
+            CharSequence orig = ORIGINAL_MSG_TEXTS.get(key);
+            TRANSLATED_MSG_KEYS.remove(key);
+            if (orig != null) {
+                applyMessageDisplayText(msgObj, orig);
+                refreshChatView(chatActivity, null);
+            }
+            return;
+        }
+        final String raw = readMessageRawText(msgObj).trim();
+        if (raw.isEmpty()) {
+            if (ctx != null) {
+                Toast.makeText(ctx, "Нет текста для перевода", Toast.LENGTH_SHORT).show();
+            }
+            return;
+        }
+        if (!ORIGINAL_MSG_TEXTS.containsKey(key)) {
+            Object curText = readObjectField(msgObj, "messageText");
+            ORIGINAL_MSG_TEXTS.put(key, (curText instanceof CharSequence) ? (CharSequence) curText : raw);
+        }
+        final String target = resolveEffectiveTargetLang();
+        final String provider = getTranslateProvider();
+        final String cacheKey = provider + "|" + target + "|" + raw;
+        String cached = TRANSLATE_CACHE.get(cacheKey);
+        if (cached != null) {
+            TRANSLATED_MSG_KEYS.add(key);
+            applyMessageDisplayText(msgObj, cached);
+            refreshChatView(chatActivity, null);
+            return;
+        }
+        TRANSLATE_EXEC.execute(() -> {
+            try {
+                String[] res = performHttpTranslate(raw, target, provider);
+                final String translated = res[0];
+                if (translated != null && !translated.isEmpty()) {
+                    TRANSLATE_CACHE.put(cacheKey, translated);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        TRANSLATED_MSG_KEYS.add(key);
+                        applyMessageDisplayText(msgObj, translated);
+                        refreshChatView(chatActivity, null);
+                    });
+                }
+            } catch (final Throwable e) {
+                AndroidUtilities.runOnUIThread(() -> {
+                    if (ctx != null) {
+                        Toast.makeText(ctx, "Ошибка перевода (" + getTranslateProviderLabel() + "): " + (e.getMessage() != null ? e.getMessage() : "нет связи"), Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+    }
+
+    private static boolean looksMostlyCyrillic(String text) {
+        int cyr = 0;
+        int lat = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if ((c >= '\u0400' && c <= '\u04FF')) cyr++;
+            else if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) lat++;
+        }
+        return cyr >= 2 && cyr >= lat * 2;
+    }
+
+    public static void maybeAutoTranslateMessage(final Object msgObj, final View cell) {
+        if (!isTranslateWholeChatEnabled() || msgObj == null) {
+            return;
+        }
+        final String key = msgTranslateKey(msgObj);
+        if (key == null || TRANSLATED_MSG_KEYS.contains(key) || INFLIGHT_TRANSLATE_KEYS.contains(key) || SKIPPED_AUTO_KEYS.contains(key)) {
+            return;
+        }
+        try {
+            Method outM = msgObj.getClass().getMethod("isOut");
+            if (Boolean.TRUE.equals(outM.invoke(msgObj))) {
+                return;
+            }
+        } catch (Throwable ignore) {
+        }
+        final String raw = readMessageRawText(msgObj).trim();
+        if (raw.length() < 3) {
+            return;
+        }
+        final Set<String> skip = getTranslateSkipLangs();
+        if (skip.contains("ru") && looksMostlyCyrillic(raw)) {
+            SKIPPED_AUTO_KEYS.add(key);
+            return;
+        }
+        final String target = resolveEffectiveTargetLang();
+        final String provider = getTranslateProvider();
+        final String cacheKey = provider + "|" + target + "|" + raw;
+        String cached = TRANSLATE_CACHE.get(cacheKey);
+        if (cached != null) {
+            if (!ORIGINAL_MSG_TEXTS.containsKey(key)) {
+                Object curText = readObjectField(msgObj, "messageText");
+                ORIGINAL_MSG_TEXTS.put(key, (curText instanceof CharSequence) ? (CharSequence) curText : raw);
+            }
+            TRANSLATED_MSG_KEYS.add(key);
+            applyMessageDisplayText(msgObj, cached);
+            refreshChatView(null, cell);
+            return;
+        }
+        INFLIGHT_TRANSLATE_KEYS.add(key);
+        TRANSLATE_EXEC.execute(() -> {
+            try {
+                String[] res = performHttpTranslate(raw, target, provider);
+                final String translated = res[0];
+                final String detected = res[1] != null ? res[1].toLowerCase(Locale.ROOT) : "";
+                if (!detected.isEmpty()) {
+                    String base = detected.contains("-") ? detected.substring(0, detected.indexOf('-')) : detected;
+                    if (skip.contains(detected) || skip.contains(base) || base.equals(target.toLowerCase(Locale.ROOT))) {
+                        SKIPPED_AUTO_KEYS.add(key);
+                        return;
+                    }
+                }
+                if (translated != null && !translated.isEmpty() && !translated.equalsIgnoreCase(raw)) {
+                    TRANSLATE_CACHE.put(cacheKey, translated);
+                    AndroidUtilities.runOnUIThread(() -> {
+                        if (!ORIGINAL_MSG_TEXTS.containsKey(key)) {
+                            Object curText = readObjectField(msgObj, "messageText");
+                            ORIGINAL_MSG_TEXTS.put(key, (curText instanceof CharSequence) ? (CharSequence) curText : raw);
+                        }
+                        TRANSLATED_MSG_KEYS.add(key);
+                        applyMessageDisplayText(msgObj, translated);
+                        refreshChatView(null, cell);
+                    });
+                } else {
+                    SKIPPED_AUTO_KEYS.add(key);
+                }
+            } catch (Throwable ignore) {
+            } finally {
+                INFLIGHT_TRANSLATE_KEYS.remove(key);
+            }
+        });
+    }
+
     // ---- 5-7-5 Haiku logo drawable (dark bg, white 5/5 lines, cyan 7 line) ----
     public static Drawable createLogoDrawable(int cornerRadiusDp) {
         return new Drawable() {
@@ -4074,6 +4849,38 @@ public final class HaikuGramConfig {
                     bolt.lineTo(x0 + s * 0.52f, y0 + s * 0.44f);
                     bolt.close();
                     canvas.drawPath(bolt, fgPaint);
+                } else if (iconKind == 14) {
+                    // Translate A /文
+                    fgPaint.setStyle(Paint.Style.STROKE);
+                    fgPaint.setStrokeWidth(Math.max(1.7f, s * 0.10f));
+                    canvas.drawLine(x0 + s * 0.18f, y0 + s * 0.80f, x0 + s * 0.36f, y0 + s * 0.22f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.54f, y0 + s * 0.80f, x0 + s * 0.36f, y0 + s * 0.22f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.24f, y0 + s * 0.60f, x0 + s * 0.48f, y0 + s * 0.60f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.58f, y0 + s * 0.34f, x0 + s * 0.88f, y0 + s * 0.34f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.73f, y0 + s * 0.22f, x0 + s * 0.73f, y0 + s * 0.80f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.58f, y0 + s * 0.58f, x0 + s * 0.86f, y0 + s * 0.78f, fgPaint);
+                } else if (iconKind == 15) {
+                    // Globe (Целевой язык / Перевод чатов / Сервис)
+                    fgPaint.setStyle(Paint.Style.STROKE);
+                    fgPaint.setStrokeWidth(Math.max(1.6f, s * 0.10f));
+                    canvas.drawCircle(cx, cy, s * 0.40f, fgPaint);
+                    rect.set(cx - s * 0.19f, cy - s * 0.40f, cx + s * 0.19f, cy + s * 0.40f);
+                    canvas.drawOval(rect, fgPaint);
+                    canvas.drawLine(cx - s * 0.39f, cy, cx + s * 0.39f, cy, fgPaint);
+                } else if (iconKind == 16) {
+                    // Ban / Skip language (Не переводить)
+                    fgPaint.setStyle(Paint.Style.STROKE);
+                    fgPaint.setStrokeWidth(Math.max(1.7f, s * 0.11f));
+                    canvas.drawCircle(cx, cy, s * 0.39f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.23f, y0 + s * 0.77f, x0 + s * 0.77f, y0 + s * 0.23f, fgPaint);
+                } else if (iconKind == 17) {
+                    // Sparkle / Clean text (Фильтр Zalgo)
+                    fgPaint.setStyle(Paint.Style.STROKE);
+                    fgPaint.setStrokeWidth(Math.max(1.7f, s * 0.11f));
+                    canvas.drawLine(x0 + s * 0.18f, y0 + s * 0.30f, x0 + s * 0.82f, y0 + s * 0.30f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.18f, y0 + s * 0.56f, x0 + s * 0.64f, y0 + s * 0.56f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.18f, y0 + s * 0.80f, x0 + s * 0.50f, y0 + s * 0.80f, fgPaint);
+                    canvas.drawLine(x0 + s * 0.68f, y0 + s * 0.72f, x0 + s * 0.88f, y0 + s * 0.54f, fgPaint);
                 } else {
                     // Haiku 5-7-5 lines
                     fgPaint.setStyle(Paint.Style.FILL);
@@ -4345,8 +5152,10 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -4383,10 +5192,15 @@ public class HaikuSettingsActivity extends BaseFragment {
     public static final int SCREEN_TOS_BRICK = 2;
     public static final int SCREEN_OTHER = 3;
     public static final int SCREEN_QUICK_REPLIES = 4;
+    public static final int SCREEN_TRANSLATE_TARGET_LANG = 5;
+    public static final int SCREEN_TRANSLATE_SKIP_LANGS = 6;
 
     private final int screenMode;
     private TextView idModeValueView;
     private TextView qrModeValueView;
+    private TextView translateProviderValueView;
+    private TextView translateTargetLangValueView;
+    private TextView translateSkipLangsValueView;
     private LinearLayout quickRepliesListSection;
     private LinearLayout quickRepliesCard;
     private TextView quickRepliesHintView;
@@ -4417,6 +5231,10 @@ public class HaikuSettingsActivity extends BaseFragment {
             title = "TOS-брик";
         } else if (screenMode == SCREEN_QUICK_REPLIES) {
             title = "Быстрые ответы";
+        } else if (screenMode == SCREEN_TRANSLATE_TARGET_LANG) {
+            title = "Целевой язык";
+        } else if (screenMode == SCREEN_TRANSLATE_SKIP_LANGS) {
+            title = "Не переводить";
         } else if (screenMode == SCREEN_OTHER) {
             title = "Остальное";
         } else {
@@ -4464,6 +5282,10 @@ public class HaikuSettingsActivity extends BaseFragment {
             buildTosBrickScreen(context, root, cardBg, textPrimary, textSecondary, sectionBlue, dividerColor);
         } else if (screenMode == SCREEN_QUICK_REPLIES) {
             buildQuickRepliesScreen(context, container, root, cardBg, textPrimary, textSecondary, sectionBlue, dividerColor);
+        } else if (screenMode == SCREEN_TRANSLATE_TARGET_LANG) {
+            buildTranslateLangScreen(context, root, cardBg, textPrimary, textSecondary, sectionBlue, dividerColor, false);
+        } else if (screenMode == SCREEN_TRANSLATE_SKIP_LANGS) {
+            buildTranslateLangScreen(context, root, cardBg, textPrimary, textSecondary, sectionBlue, dividerColor, true);
         } else if (screenMode == SCREEN_OTHER) {
             buildOtherScreen(context, root, cardBg, textPrimary, textSecondary, sectionBlue);
         } else {
@@ -4472,6 +5294,26 @@ public class HaikuSettingsActivity extends BaseFragment {
 
         fragmentView = container;
         return fragmentView;
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (idModeValueView != null) {
+            idModeValueView.setText(HaikuGramConfig.getIdDisplayModeLabel());
+        }
+        if (qrModeValueView != null) {
+            qrModeValueView.setText(HaikuGramConfig.getQuickRepliesModeLabel());
+        }
+        if (translateProviderValueView != null) {
+            translateProviderValueView.setText(HaikuGramConfig.getTranslateProviderLabel());
+        }
+        if (translateTargetLangValueView != null) {
+            translateTargetLangValueView.setText(HaikuGramConfig.getLanguageName(HaikuGramConfig.getTranslateTargetLang()));
+        }
+        if (translateSkipLangsValueView != null) {
+            translateSkipLangsValueView.setText(HaikuGramConfig.getTranslateSkipLangsSummary());
+        }
     }
 
     private void buildMainScreen(Context context, LinearLayout root, int cardBg, int textPrimary, int textSecondary, int sectionBlue, int dividerColor) {
@@ -4525,7 +5367,7 @@ public class HaikuSettingsActivity extends BaseFragment {
             0xFF1F7EDB,
             4,
             "Общие",
-            "ID, секунды в часах, скрытие номера",
+            "Перевод, ID, секунды, Zalgo, скрытие номера",
             null,
             textPrimary,
             textSecondary,
@@ -4621,6 +5463,92 @@ public class HaikuSettingsActivity extends BaseFragment {
     }
 
     private void buildGeneralScreen(Context context, LinearLayout root, int cardBg, int textPrimary, int textSecondary, int sectionBlue, int dividerColor) {
+        // ---- Section 1 (very top): Перевод ----
+        addSectionHeader(context, root, "Перевод", sectionBlue);
+
+        LinearLayout translateCard = createRoundedCard(context, cardBg);
+
+        addToggleRow(
+            context,
+            translateCard,
+            0xFF29B6F6,
+            0xFF0288D1,
+            14,
+            "Показать кнопку «Перевести»",
+            "Добавляет пункт «Перевести» в контекстное меню сообщения",
+            HaikuGramConfig.isTranslateButtonEnabled(),
+            textPrimary,
+            textSecondary,
+            HaikuGramConfig::setTranslateButtonEnabled
+        );
+
+        addCardDivider(context, translateCard, dividerColor);
+
+        addToggleRow(
+            context,
+            translateCard,
+            0xFF7A6BFF,
+            0xFF5A4AD1,
+            14,
+            "Перевод чатов целиком",
+            "Автоматически переводит входящие сообщения на других языках",
+            HaikuGramConfig.isTranslateWholeChatEnabled(),
+            textPrimary,
+            textSecondary,
+            HaikuGramConfig::setTranslateWholeChatEnabled
+        );
+
+        addCardDivider(context, translateCard, dividerColor);
+
+        translateProviderValueView = addNavRow(
+            context,
+            translateCard,
+            0xFF34C759,
+            0xFF249E44,
+            15,
+            "Сервис перевода",
+            "Провайдер для перевода сообщений",
+            HaikuGramConfig.getTranslateProviderLabel(),
+            textPrimary,
+            textSecondary,
+            () -> showTranslateProviderDialog(context)
+        );
+
+        addCardDivider(context, translateCard, dividerColor);
+
+        translateTargetLangValueView = addNavRow(
+            context,
+            translateCard,
+            0xFF3DA5F5,
+            0xFF1F7EDB,
+            15,
+            "Целевой язык",
+            "Язык, на который будут переводиться сообщения",
+            HaikuGramConfig.getLanguageName(HaikuGramConfig.getTranslateTargetLang()),
+            textPrimary,
+            textSecondary,
+            () -> presentFragment(new HaikuSettingsActivity(SCREEN_TRANSLATE_TARGET_LANG))
+        );
+
+        addCardDivider(context, translateCard, dividerColor);
+
+        translateSkipLangsValueView = addNavRow(
+            context,
+            translateCard,
+            0xFFFF9F0A,
+            0xFFD97706,
+            16,
+            "Не переводить",
+            "Языки, которые пропускаются при автопереводе",
+            HaikuGramConfig.getTranslateSkipLangsSummary(),
+            textPrimary,
+            textSecondary,
+            () -> presentFragment(new HaikuSettingsActivity(SCREEN_TRANSLATE_SKIP_LANGS))
+        );
+
+        root.addView(translateCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+        // ---- Section 2: Отображение и приватность ----
         addSectionHeader(context, root, "Отображение и приватность", sectionBlue);
 
         LinearLayout card = createRoundedCard(context, cardBg);
@@ -4673,6 +5601,7 @@ public class HaikuSettingsActivity extends BaseFragment {
 
         root.addView(card, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
 
+        // ---- Section 3: Чаты ----
         addSectionHeader(context, root, "Чаты", sectionBlue);
 
         LinearLayout chatsCard = createRoundedCard(context, cardBg);
@@ -4691,10 +5620,26 @@ public class HaikuSettingsActivity extends BaseFragment {
             () -> showQuickRepliesModeDialog(context)
         );
 
+        addCardDivider(context, chatsCard, dividerColor);
+
+        addToggleRow(
+            context,
+            chatsCard,
+            0xFFFF5E57,
+            0xFFD93025,
+            17,
+            "Фильтр Zalgo",
+            "Убирает искажающие диакритические символы, сохраняя обычные акценты и эмодзи",
+            HaikuGramConfig.isZalgoFilterEnabled(),
+            textPrimary,
+            textSecondary,
+            HaikuGramConfig::setZalgoFilterEnabled
+        );
+
         root.addView(chatsCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
 
         TextView foot = new TextView(context);
-        foot.setText("Режим ID поддерживает копирование по тапу в блоке «Информация» профиля. Способ быстрых ответов работает, когда они включены в категории «Быстрые ответы».");
+        foot.setText("Перевод меняет отображаемый текст на месте и позволяет вернуться к оригиналу. Режим ID поддерживает копирование по тапу в блоке «Информация» профиля.");
         foot.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12.5f);
         foot.setTextColor(textSecondary);
         foot.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(2), AndroidUtilities.dp(16), AndroidUtilities.dp(8));
@@ -5248,6 +6193,168 @@ public class HaikuSettingsActivity extends BaseFragment {
         );
     }
 
+    private void showTranslateProviderDialog(Context context) {
+        final String[] options = new String[]{
+            "Google",
+            "Yandex",
+            "Microsoft"
+        };
+        final String[] keys = new String[]{
+            HaikuGramConfig.TRANSLATE_PROVIDER_GOOGLE,
+            HaikuGramConfig.TRANSLATE_PROVIDER_YANDEX,
+            HaikuGramConfig.TRANSLATE_PROVIDER_MICROSOFT
+        };
+        showRadioOptionDialog(
+            context,
+            "Сервис перевода",
+            options,
+            HaikuGramConfig.getTranslateProviderIndex(),
+            idx -> {
+                if (idx >= 0 && idx < keys.length) {
+                    HaikuGramConfig.setTranslateProvider(keys[idx]);
+                }
+                if (translateProviderValueView != null) {
+                    translateProviderValueView.setText(HaikuGramConfig.getTranslateProviderLabel());
+                }
+            }
+        );
+    }
+
+    private void buildTranslateLangScreen(
+            Context context,
+            LinearLayout root,
+            int cardBg,
+            int textPrimary,
+            int textSecondary,
+            int sectionBlue,
+            int dividerColor,
+            final boolean multiSelect
+    ) {
+        final int accentBlue = blendDialogColor(Theme.getColor(Theme.key_dialogTextBlue2), 0xFF29B6F6);
+        final int mutedStroke = blendDialogColor(Theme.getColor(Theme.key_dialogTextGray), 0xFF7B838D);
+
+        LinearLayout searchCard = createRoundedCard(context, cardBg);
+        final EditText searchInput = new EditText(context);
+        searchInput.setHint("Поиск языка...");
+        searchInput.setHintTextColor(textSecondary);
+        searchInput.setTextColor(textPrimary);
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+        searchInput.setSingleLine(true);
+        searchInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        searchInput.setBackground(null);
+        searchInput.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(12), AndroidUtilities.dp(16), AndroidUtilities.dp(12));
+        searchCard.addView(searchInput, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        root.addView(searchCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+        addSectionHeader(context, root, multiSelect ? "Языки без перевода" : "Выберите целевой язык", sectionBlue);
+
+        final LinearLayout listCard = createRoundedCard(context, cardBg);
+        root.addView(listCard, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 0, 0, 12));
+
+        final ArrayList<String[]> allEntries = new ArrayList<>();
+        if (!multiSelect) {
+            allEntries.add(new String[]{HaikuGramConfig.TRANSLATE_LANG_APP, "Язык приложения"});
+        }
+        for (String[] pair : HaikuGramConfig.TELEGRAM_LANGUAGES) {
+            if (pair != null && pair.length >= 2) {
+                allEntries.add(pair);
+            }
+        }
+
+        final Runnable[] renderRef = new Runnable[1];
+        renderRef[0] = () -> {
+            String query = searchInput.getText() != null ? searchInput.getText().toString().trim().toLowerCase() : "";
+            listCard.removeAllViews();
+            ArrayList<String[]> filtered = new ArrayList<>();
+            for (String[] pair : allEntries) {
+                if (query.isEmpty()
+                        || pair[0].toLowerCase().contains(query)
+                        || pair[1].toLowerCase().contains(query)) {
+                    filtered.add(pair);
+                }
+            }
+            if (filtered.isEmpty()) {
+                TextView emptyTv = new TextView(context);
+                emptyTv.setText("Язык не найден");
+                emptyTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15);
+                emptyTv.setTextColor(textSecondary);
+                emptyTv.setGravity(Gravity.CENTER);
+                emptyTv.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(24), AndroidUtilities.dp(16), AndroidUtilities.dp(24));
+                listCard.addView(emptyTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                return;
+            }
+            String currentTarget = HaikuGramConfig.getTranslateTargetLang();
+            java.util.Set<String> skipSet = HaikuGramConfig.getTranslateSkipLangs();
+
+            for (int i = 0; i < filtered.size(); i++) {
+                final String code = filtered.get(i)[0];
+                final String label = filtered.get(i)[1];
+                final boolean selected = multiSelect ? skipSet.contains(code) : code.equalsIgnoreCase(currentTarget);
+
+                LinearLayout row = new LinearLayout(context);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setMinimumHeight(AndroidUtilities.dp(52));
+                row.setPadding(AndroidUtilities.dp(16), AndroidUtilities.dp(10), AndroidUtilities.dp(16), AndroidUtilities.dp(10));
+                row.setBackground(Theme.getSelectorDrawable(false));
+                row.setClickable(true);
+                row.setFocusable(true);
+
+                LinearLayout texts = new LinearLayout(context);
+                texts.setOrientation(LinearLayout.VERTICAL);
+
+                TextView nameTv = new TextView(context);
+                nameTv.setText(label);
+                nameTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 15.5f);
+                nameTv.setTextColor(textPrimary);
+                texts.addView(nameTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+                if (!HaikuGramConfig.TRANSLATE_LANG_APP.equals(code)) {
+                    TextView codeTv = new TextView(context);
+                    codeTv.setText(code);
+                    codeTv.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 12f);
+                    codeTv.setTextColor(textSecondary);
+                    texts.addView(codeTv, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                }
+
+                row.addView(texts, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1.0f, Gravity.CENTER_VERTICAL, 0, 0, 12, 0));
+
+                if (multiSelect) {
+                    final CheckIndicatorView checkView = new CheckIndicatorView(context, selected, accentBlue, mutedStroke);
+                    row.addView(checkView, LayoutHelper.createLinear(24, 24, Gravity.CENTER_VERTICAL));
+                    row.setOnClickListener(v -> {
+                        HaikuGramConfig.toggleTranslateSkipLang(code);
+                        boolean nowChecked = HaikuGramConfig.getTranslateSkipLangs().contains(code);
+                        checkView.setChecked(nowChecked);
+                    });
+                } else {
+                    RadioIndicatorView radio = new RadioIndicatorView(context, selected, accentBlue, mutedStroke);
+                    row.addView(radio, LayoutHelper.createLinear(22, 22, Gravity.CENTER_VERTICAL));
+                    row.setOnClickListener(v -> {
+                        HaikuGramConfig.setTranslateTargetLang(code);
+                        finishFragment();
+                    });
+                }
+
+                listCard.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+                if (i + 1 < filtered.size()) {
+                    View divider = new View(context);
+                    divider.setBackgroundColor(dividerColor);
+                    listCard.addView(divider, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 1, 16, 0, 16, 0));
+                }
+            }
+        };
+
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                renderRef[0].run();
+            }
+        });
+        renderRef[0].run();
+    }
+
     /**
      * Telegram-styled dark/themed rounded radio dialog matching AyuGram/exteraGram.
      */
@@ -5369,6 +6476,53 @@ public class HaikuSettingsActivity extends BaseFragment {
             canvas.drawCircle(cx, cy, r, ringPaint);
             if (checked) {
                 canvas.drawCircle(cx, cy, r * 0.52f, dotPaint);
+            }
+        }
+    }
+
+    private static final class CheckIndicatorView extends View {
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint ringPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint tickPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private boolean checked;
+
+        CheckIndicatorView(Context context, boolean checked, int activeColor, int inactiveColor) {
+            super(context);
+            this.checked = checked;
+            fillPaint.setStyle(Paint.Style.FILL);
+            fillPaint.setColor(activeColor);
+            ringPaint.setStyle(Paint.Style.STROKE);
+            ringPaint.setStrokeWidth(AndroidUtilities.dpf2(2.0f));
+            ringPaint.setColor(inactiveColor);
+            tickPaint.setStyle(Paint.Style.STROKE);
+            tickPaint.setStrokeWidth(AndroidUtilities.dpf2(2.2f));
+            tickPaint.setStrokeCap(Paint.Cap.ROUND);
+            tickPaint.setStrokeJoin(Paint.Join.ROUND);
+            tickPaint.setColor(Color.WHITE);
+        }
+
+        void setChecked(boolean value) {
+            this.checked = value;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            float w = getWidth();
+            float h = getHeight();
+            float cx = w * 0.5f;
+            float cy = h * 0.5f;
+            float r = Math.min(w, h) * 0.5f - AndroidUtilities.dpf2(1.5f);
+            if (r <= 0f) return;
+            if (checked) {
+                canvas.drawCircle(cx, cy, r, fillPaint);
+                android.graphics.Path p = new android.graphics.Path();
+                p.moveTo(cx - r * 0.44f, cy + r * 0.02f);
+                p.lineTo(cx - r * 0.12f, cy + r * 0.36f);
+                p.lineTo(cx + r * 0.48f, cy - r * 0.32f);
+                canvas.drawPath(p, tickPaint);
+            } else {
+                canvas.drawCircle(cx, cy, r, ringPaint);
             }
         }
     }
@@ -6153,36 +7307,59 @@ def patch_locale_controller(root: Path) -> None:
 
 
 def patch_action_bar(root: Path) -> None:
-    """Brand any ActionBar.setTitle(...) call so top headers show 'haiku' instead of 'Telegram'."""
+    """Brand ActionBar setTitle/setTitleOverlayText overloads so top headers show 'haiku' instead of 'Telegram'."""
     path = root / "TMessagesProj/src/main/java/org/telegram/ui/ActionBar/ActionBar.java"
     if not path.exists():
         print("[HaikuGram] Warning: ActionBar.java not found — header branding skipped.")
         return
     text = path.read_text(encoding="utf-8")
-    if "brandCharSequence(" in text:
-        print("[HaikuGram] ActionBar.java already patched for header branding.")
+    if "HAIKU_ACTIONBAR_BRAND_V2" in text:
+        print("[HaikuGram] ActionBar.java already patched for header branding (v2).")
         return
 
+    ann = r'(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*'
+    patterns = [
+        ("CharSequence", rf'public\s+void\s+setTitle\s*\(\s*{ann}(?:final\s+)?CharSequence\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
+        ("String", rf'public\s+void\s+setTitleOverlayText\w*\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
+        ("CharSequence", rf'public\s+void\s+setTitleOverlayText\w*\s*\(\s*{ann}(?:final\s+)?CharSequence\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
+    ]
+    seen_opens = set()
     edits = []
-    for sig in [
-        r'public\s+void\s+setTitle\s*\(\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*(?:final\s+)?CharSequence\s+(\w+)\s*\)\s*\{',
-        r'public\s+void\s+setTitle\s*\(\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*(?:final\s+)?CharSequence\s+(\w+)\s*,\s*(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*(?:final\s+)?Drawable\s+\w+\s*\)\s*\{',
-    ]:
-        blk = find_method_block(text, sig)
-        if blk:
-            _, open_brace, _, m = blk
+    for ptype, sig in patterns:
+        for _, open_brace, close_brace, m in _find_all_method_blocks(text, sig):
+            if open_brace in seen_opens:
+                continue
+            seen_opens.add(open_brace)
+            body = text[open_brace:close_brace]
+            if "brandCharSequence(" in body:
+                continue
             var = m.group(1)
-            edits.append((
-                open_brace + 1,
-                f"\n        {var} = org.telegram.messenger.HaikuGramConfig.brandCharSequence({var});\n",
-            ))
+            if ptype == "String":
+                stmt = (
+                    f"\n        // HAIKU_ACTIONBAR_BRAND_V2\n"
+                    f"        if ({var} != null) {{\n"
+                    f"            CharSequence _hgBr = org.telegram.messenger.HaikuGramConfig.brandCharSequence({var});\n"
+                    f"            if (_hgBr != null) {{ {var} = _hgBr.toString(); }}\n"
+                    f"        }}\n"
+                )
+            else:
+                stmt = (
+                    f"\n        // HAIKU_ACTIONBAR_BRAND_V2\n"
+                    f"        {var} = org.telegram.messenger.HaikuGramConfig.brandCharSequence({var});\n"
+                )
+            edits.append((open_brace + 1, stmt))
+
     if not edits:
+        if "brandCharSequence(" in text:
+            print("[HaikuGram] ActionBar.java: existing branding hooks already present.")
+            return
         print("[HaikuGram] Warning: ActionBar.setTitle() anchors not matched.")
         return
+
     for offset, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
         text = text[:offset] + snippet + text[offset:]
     path.write_text(text, encoding="utf-8")
-    print(f"[HaikuGram] ActionBar.java: hooked {len(edits)} setTitle() overload(s) for 'haiku' branding")
+    print(f"[HaikuGram] ActionBar.java: hooked {len(edits)} setTitle/setTitleOverlayText overload(s) for 'haiku' branding (v2)")
 
 
 def patch_dialogs_activity_header(root: Path) -> None:
@@ -6387,6 +7564,35 @@ def patch_message_object(root: Path) -> None:
             break
         else:
             print("[HaikuGram] Warning: Could not find messageOwner assignment in MessageObject.java for local emoji.")
+
+    if "HAIKU_ZALGO_HOOK" not in text:
+        anchor = re.search(r'public\s+class\s+MessageObject\s*\{', text)
+        if anchor:
+            helper = (
+                "\n    // HAIKU_ZALGO_HOOK: strip excessive combining marks from displayed messageText without mutating messageOwner.message\n"
+                "    private void haikuSanitizeZalgoText() {\n"
+                "        try {\n"
+                "            if (org.telegram.messenger.HaikuGramConfig.isZalgoFilterEnabled() && messageText != null && messageText.length() > 0) {\n"
+                "                CharSequence _hz = org.telegram.messenger.HaikuGramConfig.stripZalgoCharSequence(messageText);\n"
+                "                if (_hz != null && _hz != messageText) {\n"
+                "                    messageText = _hz;\n"
+                "                }\n"
+                "            }\n"
+                "        } catch (Throwable ignore) {}\n"
+                "    }\n"
+            )
+            text = text[:anchor.end()] + helper + text[anchor.end():]
+            zalgo_edits = []
+            for _, open_b, close_b, _ in _find_all_method_blocks(
+                text,
+                r'\b(?:public|protected|private)\s+void\s+generateLayout\s*\([^)]*\)\s*\{',
+            ):
+                if "haikuSanitizeZalgoText(" not in text[open_b:close_b]:
+                    zalgo_edits.append((open_b + 1, "\n        haikuSanitizeZalgoText();\n"))
+            for offset, snippet in sorted(zalgo_edits, key=lambda x: x[0], reverse=True):
+                text = text[:offset] + snippet + text[offset:]
+            changed = True
+            print(f"[HaikuGram] Patched MessageObject.java (Zalgo filter hook, {len(zalgo_edits)} generateLayout overload(s))")
 
     if changed:
         path.write_text(text, encoding="utf-8")
@@ -6713,6 +7919,27 @@ def patch_chat_message_cell(root: Path) -> None:
             print(f"[HaikuGram] ChatMessageCell: added v2 non-overlapping trash icon ({len(matches)} draw site(s), measure_wrapped={measure_wrapped})")
         else:
             print("[HaikuGram] Warning: timeLayout.draw(canvas) not found in ChatMessageCell.java")
+
+    # 4) Hook setMessageObject(...) for whole-chat auto-translation
+    if "HAIKU_AUTO_TRANSLATE_HOOK" in text:
+        print("[HaikuGram] ChatMessageCell.java already hooked for auto-translation.")
+    else:
+        sm_blk = find_method_block(
+            text,
+            r'public\s+void\s+setMessageObject\s*\(\s*MessageObject\s+(\w+)[^)]*\)\s*\{',
+        )
+        if sm_blk:
+            _, sm_open, _, sm_m = sm_blk
+            msg_var = sm_m.group(1)
+            hook = (
+                "\n        // HAIKU_AUTO_TRANSLATE_HOOK\n"
+                f"        try {{ org.telegram.messenger.HaikuGramConfig.maybeAutoTranslateMessage({msg_var}, this); }} catch (Throwable ignore) {{}}\n"
+            )
+            text = text[:sm_open + 1] + hook + text[sm_open + 1:]
+            changed = True
+            print("[HaikuGram] ChatMessageCell: hooked setMessageObject() for whole-chat auto-translation")
+        else:
+            print("[HaikuGram] Warning: Could not locate setMessageObject() in ChatMessageCell.java")
 
     if changed:
         path.write_text(text, encoding="utf-8")
@@ -7128,6 +8355,96 @@ def patch_chat_activity_copy_plus(root: Path) -> None:
         f"[HaikuGram] ChatActivity.java: guarded {len(applied)} copy branch(es) {applied} "
         f"(selected={selected_expr}, dict={dict_expr}, list={list_expr}, clear={clear_expr})"
     )
+
+
+def patch_chat_activity_translate(root: Path) -> None:
+    """Add 'Перевести' / 'Показать оригинал' item to ChatActivity message context menu."""
+    path = root / "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
+    if not path.exists():
+        print("[HaikuGram] Warning: ChatActivity.java not found — Translate menu hook skipped.")
+        return
+    text = path.read_text(encoding="utf-8")
+    if "HAIKU_TRANSLATE_MENU_HOOK" in text:
+        print("[HaikuGram] ChatActivity.java already patched for Translate menu.")
+        return
+
+    edits = []
+    # 1) Insert 'Перевести' option into createMenu(...) items/options/icons lists
+    menu_added = False
+    for _, cm_open, cm_close, _ in _find_all_method_blocks(
+        text,
+        r'\b(?:private|protected|public)\s+(?:boolean|void)\s+createMenu\s*\([^)]*\)\s*\{',
+    ):
+        body = text[cm_open:cm_close]
+        items_m = re.search(r'ArrayList<CharSequence>\s+(\w+)\s*=', body)
+        opts_m = re.search(r'ArrayList<Integer>\s+(\w+)\s*=\s*new\s+ArrayList', body)
+        icons_m = re.search(r'ArrayList<Integer>\s+(\w+)\s*=\s*new\s+ArrayList', body[opts_m.end():]) if opts_m else None
+        if not items_m or not opts_m or not icons_m:
+            continue
+        items_var = items_m.group(1)
+        opts_var = opts_m.group(1)
+        icons_var = icons_m.group(1)
+        # Prefer injecting right before `if (items.isEmpty())` so lists are already populated
+        empty_m = re.search(rf'\bif\s*\(\s*{re.escape(items_var)}\.isEmpty\s*\(\s*\)\s*\)', body)
+        ins_rel = empty_m.start() if empty_m else -1
+        if ins_rel == -1:
+            # Fallback: right after the last icons.add(...); inside the method
+            last_add = None
+            for am in re.finditer(rf'\b{re.escape(icons_var)}\.add\s*\([^;]*\)\s*;', body):
+                last_add = am
+            if last_add:
+                ins_rel = last_add.end()
+        if ins_rel == -1:
+            continue
+        snippet = (
+            "\n        // HAIKU_TRANSLATE_MENU_HOOK\n"
+            "        if (org.telegram.messenger.HaikuGramConfig.isTranslateButtonEnabled() && selectedObject != null) {\n"
+            "            int _hgTrIcon = 0;\n"
+            "            try {\n"
+            "                if (getParentActivity() != null) {\n"
+            '                    _hgTrIcon = getParentActivity().getResources().getIdentifier("msg_translate", "drawable", getParentActivity().getPackageName());\n'
+            "                    if (_hgTrIcon == 0) {\n"
+            '                        _hgTrIcon = getParentActivity().getResources().getIdentifier("msg_copy", "drawable", getParentActivity().getPackageName());\n'
+            "                    }\n"
+            "                }\n"
+            "            } catch (Throwable ignore) {}\n"
+            f"            {items_var}.add(org.telegram.messenger.HaikuGramConfig.getTranslateMenuLabel(selectedObject));\n"
+            f"            {opts_var}.add(99201);\n"
+            f"            {icons_var}.add(_hgTrIcon);\n"
+            "        }\n        "
+        )
+        edits.append((cm_open + ins_rel, snippet))
+        menu_added = True
+        break
+
+    # 2) Handle option 99201 inside processSelectedOption(int option)
+    proc_added = False
+    proc_blk = find_method_block(
+        text,
+        r'\b(?:private|protected|public)\s+void\s+processSelectedOption\s*\(\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+    )
+    if proc_blk:
+        _, po_open, po_close, po_m = proc_blk
+        opt_var = po_m.group(1)
+        if "99201" not in text[po_open:po_close]:
+            proc_snippet = (
+                "\n        // HAIKU_TRANSLATE_MENU_HOOK\n"
+                f"        if ({opt_var} == 99201) {{\n"
+                "            org.telegram.messenger.HaikuGramConfig.handleTranslateMenuClick(this, selectedObject);\n"
+                "            return;\n"
+                "        }\n"
+            )
+            edits.append((po_open + 1, proc_snippet))
+            proc_added = True
+
+    if not edits:
+        print(f"[HaikuGram] WARNING: ChatActivity.java translate menu anchors not matched (menu={menu_added}, proc={proc_added}).")
+        return
+
+    for offset, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
+        text = text[:offset] + snippet + text[offset:]
+    path.write_text(text, encoding="utf-8")
+    print(f"[HaikuGram] ChatActivity.java: hooked Translate context menu (menu={menu_added}, processSelectedOption={proc_added})")
 
 
 def patch_chat_activity_quick_replies(root: Path) -> None:
@@ -8470,12 +9787,15 @@ def verify_patch_results(root: Path) -> None:
         ("HaikuGramConfig.java (Copy+)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "tryCopyPlus(", True),
         ("HaikuGramConfig.java (Quick Replies)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "quick_replies_enabled", True),
         ("HaikuGramConfig.java (QR modes)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "quick_replies_mode", True),
+        ("HaikuGramConfig.java (Translate)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "translate_button_enabled", True),
+        ("HaikuGramConfig.java (Zalgo)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "zalgo_filter", True),
         ("HaikuGramConfig.java (GitHub URL)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "haikugrams/android", True),
         ("HaikuGramConfig.java (TG channel)", root / "TMessagesProj/src/main/java/org/telegram/messenger/HaikuGramConfig.java", "haikugram_fork", True),
         ("HaikuSettingsActivity.java (title)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", 'titleView.setText("HaikuGram")', True),
         ("HaikuSettingsActivity.java (cats)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", "TOS-брик", True),
         ("HaikuSettingsActivity.java (Copy+)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", "Копировать+", True),
         ("HaikuSettingsActivity.java (Quick Replies)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", "SCREEN_QUICK_REPLIES", True),
+        ("HaikuSettingsActivity.java (Translate UI)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", "SCREEN_TRANSLATE_TARGET_LANG", True),
         ("HaikuSettingsActivity.java (QR mode)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", "Способ быстрых ответов", True),
         ("HaikuSettingsActivity.java (TG ID Dialog)", root / "TMessagesProj/src/main/java/org/telegram/ui/HaikuSettingsActivity.java", "RadioIndicatorView", True),
         ("SettingsActivity.java (row+click)", root / "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", "HaikuSettingsActivity", True),
@@ -8486,12 +9806,15 @@ def verify_patch_results(root: Path) -> None:
         ("ProfileActivity.java (ID row)", root / "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", "haikuIdRow", False),
         ("ProfileActivity.java (phone mask)", root / "TMessagesProj/src/main/java/org/telegram/ui/ProfileActivity.java", "HaikuGramConfig.maskPhone(", False),
         ("SettingsActivity.java (phone mask)", root / "TMessagesProj/src/main/java/org/telegram/ui/SettingsActivity.java", "HaikuGramConfig.maskPhone(", False),
+        ("MessageObject.java (Zalgo hook)", root / "TMessagesProj/src/main/java/org/telegram/messenger/MessageObject.java", "HAIKU_ZALGO_HOOK", False),
         ("ChatActivity.java (anti-delete)", root / "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java", "HAIKU_ANTI_DELETE_GUARD", True),
         ("ChatActivity.java (Copy+)", root / "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java", "HAIKU_COPY_PLUS_GUARD", False),
+        ("ChatActivity.java (Translate menu)", root / "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java", "HAIKU_TRANSLATE_MENU_HOOK", False),
         ("ChatActivity.java (Quick Replies)", root / "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java", "HAIKU_QUICK_REPLIES_OVERLAY", False),
         ("MentionsAdapter.java (QR sections)", root / "TMessagesProj/src/main/java/org/telegram/ui/Adapters/MentionsAdapter.java", "HAIKU_MENTIONS_ADAPTER", False),
         ("ChatMessageCell.java (trash+alpha)", root / "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java", "onDrawHaikuInner", True),
         ("ChatMessageCell.java (trash width)", root / "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java", "measureTimeHaikuInner", False),
+        ("ChatMessageCell.java (Auto-Translate)", root / "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java", "HAIKU_AUTO_TRANSLATE_HOOK", False),
         ("MessagesStorage.java (SQLite)", root / "TMessagesProj/src/main/java/org/telegram/messenger/MessagesStorage.java", "recordDeleted", False),
         ("ConnectionsManager.java (ghost)", root / "TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java", "shouldDropGhostRequest", False),
         ("UserConfig.java (local premium)", root / "TMessagesProj/src/main/java/org/telegram/messenger/UserConfig.java", "isLocalPremiumEnabled", False),
@@ -8543,6 +9866,7 @@ def main() -> None:
     patch_chat_message_cell(root)
     patch_chat_activity(root)
     patch_chat_activity_copy_plus(root)
+    patch_chat_activity_translate(root)
     patch_chat_activity_quick_replies(root)
     patch_mentions_adapter(root)
     patch_settings_activity(root)
