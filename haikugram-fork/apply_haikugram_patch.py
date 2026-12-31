@@ -423,19 +423,43 @@ public final class HaikuGramConfig {
 
     private static final Map<View, Boolean> HEADER_BRAND_HOOKED =
         Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
+    private static final Map<View, Long> HEADER_BRAND_LAST_MS =
+        Collections.synchronizedMap(new WeakHashMap<View, Long>());
+
+    private static String stripInvisibleForBrand(String s) {
+        if (s == null || s.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\u200B' || c == '\u200C' || c == '\u200D' || c == '\uFEFF' || c == '\uFFFC' || c == '\u00A0') {
+                continue;
+            }
+            sb.append(c);
+        }
+        return sb.toString().trim();
+    }
+
+    private static boolean isExactTelegramBrand(CharSequence text) {
+        if (text == null || text.length() == 0) {
+            return false;
+        }
+        String trimmed = stripInvisibleForBrand(text.toString());
+        return "Telegram".equalsIgnoreCase(trimmed)
+                || "Телеграм".equalsIgnoreCase(trimmed)
+                || "Telegram Beta".equalsIgnoreCase(trimmed)
+                || "Телеграм Бета".equalsIgnoreCase(trimmed);
+    }
 
     public static CharSequence brandCharSequence(CharSequence text) {
         if (text == null || text.length() == 0) {
             return text;
         }
-        String s = text.toString();
-        String trimmed = s.trim();
-        if ("Telegram".equalsIgnoreCase(trimmed)
-                || "Телеграм".equalsIgnoreCase(trimmed)
-                || "Telegram Beta".equalsIgnoreCase(trimmed)
-                || "Телеграм Бета".equalsIgnoreCase(trimmed)) {
+        if (isExactTelegramBrand(text)) {
             return APP_BRAND;
         }
+        String s = text.toString();
         String branded = brandText(s);
         return s.equals(branded) ? text : branded;
     }
@@ -444,7 +468,7 @@ public final class HaikuGramConfig {
         if (root == null) {
             return;
         }
-        applyHeaderBrandPass(root);
+        applyHeaderBrandPass(root, false);
         if (!Boolean.TRUE.equals(HEADER_BRAND_HOOKED.get(root))) {
             HEADER_BRAND_HOOKED.put(root, Boolean.TRUE);
             try {
@@ -452,7 +476,44 @@ public final class HaikuGramConfig {
                 root.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
                     View v = ref.get();
                     if (v != null) {
-                        applyHeaderBrandPass(v);
+                        applyHeaderBrandPass(v, false);
+                    }
+                });
+                root.getViewTreeObserver().addOnPreDrawListener(() -> {
+                    View v = ref.get();
+                    if (v != null) {
+                        long now = System.currentTimeMillis();
+                        Long prev = HEADER_BRAND_LAST_MS.get(v);
+                        if (prev == null || now - prev >= 250L) {
+                            HEADER_BRAND_LAST_MS.put(v, now);
+                            applyHeaderBrandPass(v, false);
+                        }
+                    }
+                    return true;
+                });
+            } catch (Throwable ignore) {
+            }
+        }
+    }
+
+    /**
+     * Also checks non-RecyclerView header containers inside DialogsActivity.fragmentView
+     * in case Telegram 13.5+ renders the top "Telegram" label outside ActionBar.
+     * Replaces ONLY exact "Telegram"/"Телеграм" matches so chat previews are never altered.
+     */
+    public static void ensureFragmentTopHeaderBranded(final View fragmentView) {
+        if (fragmentView == null) {
+            return;
+        }
+        applyHeaderBrandPass(fragmentView, true);
+        if (!Boolean.TRUE.equals(HEADER_BRAND_HOOKED.get(fragmentView))) {
+            HEADER_BRAND_HOOKED.put(fragmentView, Boolean.TRUE);
+            try {
+                final WeakReference<View> ref = new WeakReference<>(fragmentView);
+                fragmentView.getViewTreeObserver().addOnGlobalLayoutListener(() -> {
+                    View v = ref.get();
+                    if (v != null) {
+                        applyHeaderBrandPass(v, true);
                     }
                 });
             } catch (Throwable ignore) {
@@ -460,15 +521,20 @@ public final class HaikuGramConfig {
         }
     }
 
-    private static void applyHeaderBrandPass(View root) {
+    private static void applyHeaderBrandPass(View root, boolean exactOnlySkipRecycler) {
         if (root == null) {
+            return;
+        }
+        if (exactOnlySkipRecycler && isRecyclerLike(root)) {
             return;
         }
         if (root instanceof TextView) {
             TextView tv = (TextView) root;
             CharSequence cur = tv.getText();
             if (cur != null) {
-                CharSequence next = brandCharSequence(cur);
+                CharSequence next = exactOnlySkipRecycler
+                    ? (isExactTelegramBrand(cur) ? APP_BRAND : cur)
+                    : brandCharSequence(cur);
                 if (next != cur && !TextUtils.equals(cur, next)) {
                     tv.setText(next);
                 }
@@ -476,13 +542,19 @@ public final class HaikuGramConfig {
             return;
         }
         String cn = root.getClass().getSimpleName();
-        if (cn.contains("SimpleTextView") || cn.contains("AnimatedTextView")) {
+        boolean isTextLike = cn.contains("SimpleTextView")
+                || cn.contains("AnimatedTextView")
+                || cn.contains("TitleView")
+                || (!exactOnlySkipRecycler && (cn.contains("Title") || cn.contains("Text")));
+        if (isTextLike) {
             try {
                 Method gt = root.getClass().getMethod("getText");
                 Object curObj = gt.invoke(root);
                 if (curObj instanceof CharSequence) {
                     CharSequence cur = (CharSequence) curObj;
-                    CharSequence next = brandCharSequence(cur);
+                    CharSequence next = exactOnlySkipRecycler
+                        ? (isExactTelegramBrand(cur) ? APP_BRAND : cur)
+                        : brandCharSequence(cur);
                     if (next != cur && !TextUtils.equals(cur, next)) {
                         try {
                             Method st = root.getClass().getMethod("setText", CharSequence.class);
@@ -499,7 +571,7 @@ public final class HaikuGramConfig {
         if (root instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) root;
             for (int i = 0; i < vg.getChildCount(); i++) {
-                applyHeaderBrandPass(vg.getChildAt(i));
+                applyHeaderBrandPass(vg.getChildAt(i), exactOnlySkipRecycler);
             }
         }
     }
@@ -838,26 +910,53 @@ public final class HaikuGramConfig {
     private static final String HAIKU_INLINE_ID_TAG = "haiku_inline_id_row";
     private static final Map<Object, Boolean> PROFILE_ID_BOUND =
         Collections.synchronizedMap(new WeakHashMap<Object, Boolean>());
+    private static final Map<Object, WeakReference<View>> PROFILE_ID_NATIVE_VIEWS =
+        Collections.synchronizedMap(new WeakHashMap<Object, WeakReference<View>>());
     private static final Map<View, View> PROFILE_ID_INLINE_ROWS =
         Collections.synchronizedMap(new WeakHashMap<View, View>());
     private static final Map<View, Boolean> PROFILE_ID_LAYOUT_HOOKED =
         Collections.synchronizedMap(new WeakHashMap<View, Boolean>());
 
     public static void markProfileIdRowBound(Object profileActivity) {
+        markProfileIdRowBound(profileActivity, null);
+    }
+
+    public static void markProfileIdRowBound(Object profileActivity, View nativeItemView) {
         if (profileActivity == null) {
             return;
         }
         PROFILE_ID_BOUND.put(profileActivity, Boolean.TRUE);
-        try {
-            Field ff = findFieldInHierarchy(profileActivity.getClass(), "fragmentView");
-            if (ff != null) {
-                Object fv = ff.get(profileActivity);
-                if (fv instanceof View) {
-                    removeInlineProfileIdRow((View) fv);
-                }
-            }
-        } catch (Throwable ignore) {
+        if (nativeItemView != null) {
+            PROFILE_ID_NATIVE_VIEWS.put(profileActivity, new WeakReference<>(nativeItemView));
         }
+        if (isProfileIdNativeViewVisible(profileActivity)) {
+            try {
+                Field ff = findFieldInHierarchy(profileActivity.getClass(), "fragmentView");
+                if (ff != null) {
+                    Object fv = ff.get(profileActivity);
+                    if (fv instanceof View) {
+                        removeInlineProfileIdRow((View) fv);
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+    }
+
+    private static boolean isProfileIdNativeViewVisible(Object profileActivity) {
+        if (profileActivity == null) {
+            return false;
+        }
+        WeakReference<View> ref = PROFILE_ID_NATIVE_VIEWS.get(profileActivity);
+        if (ref == null) {
+            // Bound via UniversalAdapter or legacy 1-arg call: trust it
+            return Boolean.TRUE.equals(PROFILE_ID_BOUND.get(profileActivity));
+        }
+        View v = ref.get();
+        if (v == null || v.getParent() == null) {
+            return false;
+        }
+        return v.getVisibility() == View.VISIBLE && v.getAlpha() > 0.05f && v.getHeight() > 0;
     }
 
     private static void removeInlineProfileIdRow(View fragmentView) {
@@ -1035,6 +1134,12 @@ public final class HaikuGramConfig {
                         Object tv = m2.invoke(v);
                         if (tv instanceof TextView) {
                             cs = ((TextView) tv).getText();
+                        } else if (tv != null) {
+                            Method gt = tv.getClass().getMethod("getText");
+                            Object r2 = gt.invoke(tv);
+                            if (r2 instanceof CharSequence) {
+                                cs = (CharSequence) r2;
+                            }
                         }
                     } catch (Throwable ignore) {
                     }
@@ -1166,7 +1271,7 @@ public final class HaikuGramConfig {
         if (fragmentView == null || profileActivity == null) {
             return;
         }
-        if (getIdDisplayMode() == ID_MODE_HIDE || Boolean.TRUE.equals(PROFILE_ID_BOUND.get(profileActivity))) {
+        if (getIdDisplayMode() == ID_MODE_HIDE || isProfileIdNativeViewVisible(profileActivity)) {
             removeInlineProfileIdRow(fragmentView);
             return;
         }
@@ -7217,47 +7322,55 @@ def patch_locale_controller(root: Path) -> None:
     if "getStringInternalHaikuRaw" in text or "brandText(" in text:
         print("[HaikuGram] LocaleController.java already patched for runtime branding.")
     else:
+        ann = r'(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*'
         wrappers = [
             (
-                r'public\s+static\s+String\s+getStringInternal\s*\(\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                rf'public\s+static\s+String\s+getStringInternal\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)\s*,\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
                 "getStringInternal",
                 "getStringInternalHaikuRaw",
                 lambda p1, p2: f"public static String getStringInternal(String {p1}, int {p2}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringInternalHaikuRaw({p1}, {p2})); }}",
                 True,
             ),
             (
-                r'public\s+static\s+String\s+getServerString\s*\(\s*(?:final\s+)?String\s+(\w+)\s*\)\s*\{',
+                rf'public\s+static\s+String\s+getServerString\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)\s*\)\s*\{{',
                 "getServerString",
                 "getServerStringHaikuRaw",
                 lambda p1, _: f"public static String getServerString(String {p1}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getServerStringHaikuRaw({p1})); }}",
                 True,
             ),
             (
-                r'private\s+String\s+getStringInternal\s*\(\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                rf'private\s+String\s+getStringInternal\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)\s*,\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
                 "getStringInternal",
                 "getStringInternalHaikuRaw",
                 lambda p1, p2: f"private String getStringInternal(String {p1}, int {p2}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringInternalHaikuRaw({p1}, {p2})); }}",
                 False,
             ),
             (
-                r'private\s+String\s+getStringInternal\s*\(\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                rf'private\s+String\s+getStringInternal\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)\s*,\s*{ann}(?:final\s+)?String\s+(\w+)\s*,\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
                 "getStringInternal",
                 "getStringInternalHaikuRaw",
                 None,
                 False,
             ),
             (
-                r'public\s+static\s+String\s+getString\s*\(\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                rf'public\s+static\s+String\s+getString\s*\(\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
                 "getString",
                 "getStringIntHaikuRaw",
                 lambda p1, _: f"public static String getString(int {p1}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringIntHaikuRaw({p1})); }}",
                 True,
             ),
             (
-                r'public\s+static\s+String\s+getString\s*\(\s*(?:final\s+)?String\s+(\w+)\s*,\s*(?:final\s+)?int\s+(\w+)\s*\)\s*\{',
+                rf'public\s+static\s+String\s+getString\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)\s*,\s*{ann}(?:final\s+)?int\s+(\w+)\s*\)\s*\{{',
                 "getString",
                 "getStringKeyIntHaikuRaw",
                 lambda p1, p2: f"public static String getString(String {p1}, int {p2}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringKeyIntHaikuRaw({p1}, {p2})); }}",
+                True,
+            ),
+            (
+                rf'public\s+static\s+String\s+getString\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)\s*\)\s*\{{',
+                "getString",
+                "getStringKeyHaikuRaw",
+                lambda p1, _: f"public static String getString(String {p1}) {{ return org.telegram.messenger.HaikuGramConfig.brandText(getStringKeyHaikuRaw({p1})); }}",
                 True,
             ),
         ]
@@ -7331,6 +7444,7 @@ def patch_action_bar(root: Path) -> None:
     ann = r'(?:@[\w.]+(?:\s*\([^)]*\))?\s+)*'
     patterns = [
         ("CharSequence", rf'public\s+void\s+setTitle\s*\(\s*{ann}(?:final\s+)?CharSequence\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
+        ("String", rf'public\s+void\s+setTitle\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
         ("String", rf'public\s+void\s+setTitleOverlayText\w*\s*\(\s*{ann}(?:final\s+)?String\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
         ("CharSequence", rf'public\s+void\s+setTitleOverlayText\w*\s*\(\s*{ann}(?:final\s+)?CharSequence\s+(\w+)(?:\s*,[^)]*)?\)\s*\{{'),
     ]
@@ -7408,7 +7522,8 @@ def patch_dialogs_activity_header(root: Path) -> None:
         ins_pos = (res_open + 1 + sup_m.end()) if sup_m else (res_open + 1)
         edits.append((
             ins_pos,
-            "\n        org.telegram.messenger.HaikuGramConfig.ensureHeaderBranded(actionBar);\n",
+            "\n        org.telegram.messenger.HaikuGramConfig.ensureHeaderBranded(actionBar);\n"
+            "        org.telegram.messenger.HaikuGramConfig.ensureFragmentTopHeaderBranded(fragmentView);\n",
         ))
     cv_blk = find_method_block(text, r'(?:public|protected)\s+View\s+createView\s*\(\s*(?:final\s+)?Context\s+\w+\s*\)\s*\{')
     if cv_blk:
@@ -7418,7 +7533,8 @@ def patch_dialogs_activity_header(root: Path) -> None:
         if idx != -1:
             edits.append((
                 cv_open + 1 + idx,
-                "org.telegram.messenger.HaikuGramConfig.ensureHeaderBranded(actionBar);\n        ",
+                "org.telegram.messenger.HaikuGramConfig.ensureHeaderBranded(actionBar);\n"
+                "        org.telegram.messenger.HaikuGramConfig.ensureFragmentTopHeaderBranded(fragmentView);\n        ",
             ))
 
     if edits:
@@ -7428,9 +7544,18 @@ def patch_dialogs_activity_header(root: Path) -> None:
 
     if changed:
         path.write_text(text, encoding="utf-8")
-        print("[HaikuGram] DialogsActivity.java: patched main top header to 'haiku'")
+        print("[HaikuGram] DialogsActivity.java: patched main top header to 'haiku' (actionBar + fragmentView)")
     else:
         print("[HaikuGram] Warning: DialogsActivity.java header anchors not matched.")
+
+    # Compact diagnostic for CI logs
+    shown = 0
+    for ln, line in enumerate(text.splitlines(), 1):
+        if any(k in line for k in ("setTitle(", "AppName", "titleTextView")):
+            print(f"[HaikuGram]   DialogsActivity:{ln}: {line.strip()[:140]}")
+            shown += 1
+            if shown >= 15:
+                break
 
 
 def patch_package_id(root: Path, package_id: str) -> None:
@@ -8369,37 +8494,148 @@ def patch_chat_activity_copy_plus(root: Path) -> None:
 
 
 def patch_chat_activity_translate(root: Path) -> None:
-    """Add 'Перевести' / 'Показать оригинал' item to ChatActivity message context menu."""
+    """Add 'Перевести' / 'Показать оригинал' item to ChatActivity message context menu (fillMessageMenu + createMenu)."""
     path = root / "TMessagesProj/src/main/java/org/telegram/ui/ChatActivity.java"
     if not path.exists():
         print("[HaikuGram] Warning: ChatActivity.java not found — Translate menu hook skipped.")
         return
     text = path.read_text(encoding="utf-8")
-    if "HAIKU_TRANSLATE_MENU_HOOK" in text:
-        print("[HaikuGram] ChatActivity.java already patched for Translate menu.")
+    if "HAIKU_TRANSLATE_MENU_V2" in text:
+        print("[HaikuGram] ChatActivity.java already patched for Translate menu (v2).")
         return
 
+    def _build_translate_add_snippet(items_var: str, opts_var: str, icons_var: str, msg_expr: str, indent: str = "        ") -> str:
+        return (
+            f"\n{indent}// HAIKU_TRANSLATE_MENU_HOOK HAIKU_TRANSLATE_MENU_V2\n"
+            f"{indent}if (org.telegram.messenger.HaikuGramConfig.isTranslateButtonEnabled() && {msg_expr} != null && {items_var} != null && {opts_var} != null && {icons_var} != null && !{opts_var}.contains(99201)) {{\n"
+            f"{indent}    int _hgTrIcon = 0;\n"
+            f"{indent}    try {{\n"
+            f"{indent}        if (getParentActivity() != null) {{\n"
+            f'{indent}            _hgTrIcon = getParentActivity().getResources().getIdentifier("msg_translate", "drawable", getParentActivity().getPackageName());\n'
+            f"{indent}            if (_hgTrIcon == 0) {{\n"
+            f'{indent}                _hgTrIcon = getParentActivity().getResources().getIdentifier("msg_copy", "drawable", getParentActivity().getPackageName());\n'
+            f"{indent}            }}\n"
+            f"{indent}        }}\n"
+            f"{indent}    }} catch (Throwable ignore) {{}}\n"
+            f"{indent}    {items_var}.add(org.telegram.messenger.HaikuGramConfig.getTranslateMenuLabel({msg_expr}));\n"
+            f"{indent}    {opts_var}.add(99201);\n"
+            f"{indent}    {icons_var}.add(_hgTrIcon);\n"
+            f"{indent}}}\n"
+        )
+
+    def _resolve_int_lists(decls: list) -> tuple:
+        opts_var = None
+        icons_var = None
+        for name in decls:
+            low = name.lower()
+            if "opt" in low and opts_var is None:
+                opts_var = name
+            elif "icon" in low and icons_var is None:
+                icons_var = name
+        if opts_var is None:
+            for name in decls:
+                low = name.lower()
+                if name != icons_var and "color" not in low and "flag" not in low:
+                    opts_var = name
+                    break
+        if icons_var is None:
+            for name in decls:
+                low = name.lower()
+                if name != opts_var and "color" not in low and "flag" not in low:
+                    icons_var = name
+                    break
+        return opts_var, icons_var
+
+    def _parse_params_lists(sig_params: str) -> tuple:
+        items_var = None
+        int_lists = []
+        msg_var = None
+        for pm in re.finditer(r'ArrayList\s*<\s*CharSequence\s*>\s+(\w+)', sig_params):
+            if items_var is None:
+                items_var = pm.group(1)
+        for pm in re.finditer(r'ArrayList\s*<\s*Integer\s*>\s+(\w+)', sig_params):
+            int_lists.append(pm.group(1))
+        mm = re.search(r'\bMessageObject\s+(\w+)', sig_params)
+        if mm:
+            msg_var = mm.group(1)
+        opts_var, icons_var = _resolve_int_lists(int_lists)
+        return items_var, opts_var, icons_var, msg_var
+
     edits = []
-    # 1) Insert 'Перевести' option into createMenu(...) items/options/icons lists
-    menu_added = False
-    for _, cm_open, cm_close, _ in _find_all_method_blocks(
+    fill_hooks = 0
+    menu_hooks = 0
+
+    # Strategy 1: fillMessageMenu(...) — primary message context menu builder in modern Telegram-Android
+    for _, fm_open, fm_close, fm_m in _find_all_method_blocks(
         text,
-        r'\b(?:private|protected|public)\s+(?:boolean|void)\s+createMenu\s*\([^)]*\)\s*\{',
+        r'\b(?:private|protected|public)\s+(boolean|void)\s+fillMessageMenu\s*\(([^)]*)\)\s*\{',
     ):
-        body = text[cm_open:cm_close]
-        items_m = re.search(r'ArrayList<CharSequence>\s+(\w+)\s*=', body)
-        opts_m = re.search(r'ArrayList<Integer>\s+(\w+)\s*=\s*new\s+ArrayList', body)
-        icons_m = re.search(r'ArrayList<Integer>\s+(\w+)\s*=\s*new\s+ArrayList', body[opts_m.end():]) if opts_m else None
-        if not items_m or not opts_m or not icons_m:
+        ret_type = fm_m.group(1)
+        params = fm_m.group(2)
+        items_var, opts_var, icons_var, msg_var = _parse_params_lists(params)
+        if not items_var or not opts_var or not icons_var:
+            print(f"[HaikuGram]   fillMessageMenu skipped (params={params[:100]})")
+            continue
+        body = text[fm_open + 1:fm_close]
+        if "99201" in body:
+            fill_hooks += 1
+            continue
+        msg_expr = msg_var if msg_var else "selectedObject"
+        snippet = _build_translate_add_snippet(items_var, opts_var, icons_var, msg_expr, "        ")
+        if ret_type == "void":
+            edits.append((fm_open + 1 + len(body), snippet))
+        else:
+            # Avoid unreachable statement after `return ...;` in boolean fillMessageMenu
+            ret_m = None
+            for rm in re.finditer(r'^[ \t]*return\s+[^;]*;', body, re.MULTILINE):
+                ret_m = rm
+            if ret_m:
+                edits.append((fm_open + 1 + ret_m.start(), snippet))
+            else:
+                last_add = None
+                for am in re.finditer(rf'\b{re.escape(icons_var)}\.add\s*\([^;]*\)\s*;', body):
+                    last_add = am
+                if not last_add:
+                    print(f"[HaikuGram]   fillMessageMenu (boolean) skipped — no safe insertion point")
+                    continue
+                edits.append((fm_open + 1 + last_add.end(), snippet))
+        fill_hooks += 1
+        print(f"[HaikuGram]   fillMessageMenu matched ({ret_type}): items={items_var}, options={opts_var}, icons={icons_var}, msg={msg_expr}")
+
+    # Strategy 2: createMenu(...) — inspect ALL overloads, match options/icons BY NAME, skip non-message menus
+    for _, cm_open, cm_close, cm_m in _find_all_method_blocks(
+        text,
+        r'\b(?:private|protected|public)\s+(?:boolean|void)\s+createMenu\s*\(([^)]*)\)\s*\{',
+    ):
+        params = cm_m.group(1)
+        body = text[cm_open + 1:cm_close]
+        if "99201" in body:
+            menu_hooks += 1
+            continue
+        # Must look like a message menu
+        if not any(k in body for k in ("fillMessageMenu", "selectedObject", "OPTION_COPY", "R.string.Copy", "MessageObject")):
+            continue
+        items_m = re.search(r'ArrayList\s*<\s*CharSequence\s*>\s+(\w+)\s*=', body)
+        int_decls = [m.group(1) for m in re.finditer(r'ArrayList\s*<\s*Integer\s*>\s+(\w+)\s*=\s*new\s+ArrayList', body)]
+        if not items_m:
             continue
         items_var = items_m.group(1)
-        opts_var = opts_m.group(1)
-        icons_var = icons_m.group(1)
-        # Prefer injecting right before `if (items.isEmpty())` so lists are already populated
-        empty_m = re.search(rf'\bif\s*\(\s*{re.escape(items_var)}\.isEmpty\s*\(\s*\)\s*\)', body)
-        ins_rel = empty_m.start() if empty_m else -1
+        opts_var, icons_var = _resolve_int_lists(int_decls)
+        if not opts_var or not icons_var:
+            print(f"[HaikuGram]   createMenu skipped (items={items_var}, int_decls={int_decls})")
+            continue
+        mm = re.search(r'\bMessageObject\s+(\w+)', params)
+        msg_expr = f"({mm.group(1)} != null ? {mm.group(1)} : selectedObject)" if mm else "selectedObject"
+        # Prefer right after fillMessageMenu(...) call, else before `if (items.isEmpty())`, else after last icons.add
+        ins_rel = -1
+        fmc_m = re.search(r'\bfillMessageMenu\s*\([^;]*\)\s*;', body)
+        if fmc_m:
+            ins_rel = fmc_m.end()
         if ins_rel == -1:
-            # Fallback: right after the last icons.add(...); inside the method
+            empty_m = re.search(rf'\bif\s*\(\s*{re.escape(items_var)}\.isEmpty\s*\(\s*\)\s*\)', body)
+            if empty_m:
+                ins_rel = empty_m.start()
+        if ins_rel == -1:
             last_add = None
             for am in re.finditer(rf'\b{re.escape(icons_var)}\.add\s*\([^;]*\)\s*;', body):
                 last_add = am
@@ -8407,28 +8643,12 @@ def patch_chat_activity_translate(root: Path) -> None:
                 ins_rel = last_add.end()
         if ins_rel == -1:
             continue
-        snippet = (
-            "\n        // HAIKU_TRANSLATE_MENU_HOOK\n"
-            "        if (org.telegram.messenger.HaikuGramConfig.isTranslateButtonEnabled() && selectedObject != null) {\n"
-            "            int _hgTrIcon = 0;\n"
-            "            try {\n"
-            "                if (getParentActivity() != null) {\n"
-            '                    _hgTrIcon = getParentActivity().getResources().getIdentifier("msg_translate", "drawable", getParentActivity().getPackageName());\n'
-            "                    if (_hgTrIcon == 0) {\n"
-            '                        _hgTrIcon = getParentActivity().getResources().getIdentifier("msg_copy", "drawable", getParentActivity().getPackageName());\n'
-            "                    }\n"
-            "                }\n"
-            "            } catch (Throwable ignore) {}\n"
-            f"            {items_var}.add(org.telegram.messenger.HaikuGramConfig.getTranslateMenuLabel(selectedObject));\n"
-            f"            {opts_var}.add(99201);\n"
-            f"            {icons_var}.add(_hgTrIcon);\n"
-            "        }\n        "
-        )
-        edits.append((cm_open + ins_rel, snippet))
-        menu_added = True
-        break
+        snippet = _build_translate_add_snippet(items_var, opts_var, icons_var, msg_expr, "        ")
+        edits.append((cm_open + 1 + ins_rel, snippet))
+        menu_hooks += 1
+        print(f"[HaikuGram]   createMenu matched: items={items_var}, options={opts_var}, icons={icons_var}, msg={msg_expr}, after_fill={bool(fmc_m)}")
 
-    # 2) Handle option 99201 inside processSelectedOption(int option)
+    # 3) Handle option 99201 inside processSelectedOption(int option)
     proc_added = False
     proc_blk = find_method_block(
         text,
@@ -8439,7 +8659,7 @@ def patch_chat_activity_translate(root: Path) -> None:
         opt_var = po_m.group(1)
         if "99201" not in text[po_open:po_close]:
             proc_snippet = (
-                "\n        // HAIKU_TRANSLATE_MENU_HOOK\n"
+                "\n        // HAIKU_TRANSLATE_MENU_HOOK HAIKU_TRANSLATE_MENU_V2\n"
                 f"        if ({opt_var} == 99201) {{\n"
                 "            org.telegram.messenger.HaikuGramConfig.handleTranslateMenuClick(this, selectedObject);\n"
                 "            return;\n"
@@ -8447,15 +8667,17 @@ def patch_chat_activity_translate(root: Path) -> None:
             )
             edits.append((po_open + 1, proc_snippet))
             proc_added = True
+        else:
+            proc_added = True
 
     if not edits:
-        print(f"[HaikuGram] WARNING: ChatActivity.java translate menu anchors not matched (menu={menu_added}, proc={proc_added}).")
+        print(f"[HaikuGram] WARNING: ChatActivity.java translate menu anchors not matched (fill={fill_hooks}, menu={menu_hooks}, proc={proc_added}).")
         return
 
     for offset, snippet in sorted(edits, key=lambda x: x[0], reverse=True):
         text = text[:offset] + snippet + text[offset:]
     path.write_text(text, encoding="utf-8")
-    print(f"[HaikuGram] ChatActivity.java: hooked Translate context menu (menu={menu_added}, processSelectedOption={proc_added})")
+    print(f"[HaikuGram] ChatActivity.java: hooked Translate context menu v2 (fillMessageMenu={fill_hooks}, createMenu={menu_hooks}, processSelectedOption={proc_added})")
 
 
 def patch_chat_activity_quick_replies(root: Path) -> None:
@@ -9701,13 +9923,17 @@ def patch_profile_activity(root: Path) -> None:
                         f"                String _hid = org.telegram.messenger.HaikuGramConfig.formatProfileId(userId, chatId, {chat_expr});\n"
                         f"                String _hlbl = org.telegram.messenger.HaikuGramConfig.getProfileIdLabel();\n"
                         f"                if (_hid == null || _hid.isEmpty()) _hid = \"—\";\n"
+                        f"                {bd_holder}.itemView.setVisibility(android.view.View.VISIBLE);\n"
+                        f"                {bd_holder}.itemView.setAlpha(1f);\n"
+                        f"                if ({bd_holder}.itemView.getLayoutParams() == null) {{\n"
+                        f"                    {bd_holder}.itemView.setLayoutParams(new android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));\n"
+                        f"                }}\n"
                         f"                if ({bd_holder}.itemView instanceof org.telegram.ui.Cells.TextDetailCell) {{\n"
                         f"                    ((org.telegram.ui.Cells.TextDetailCell) {bd_holder}.itemView).setTextAndValue(_hid, _hlbl, true);\n"
-                        f"                    org.telegram.messenger.HaikuGramConfig.markProfileIdRowBound(ProfileActivity.this);\n"
+                        f"                    org.telegram.messenger.HaikuGramConfig.markProfileIdRowBound(ProfileActivity.this, {bd_holder}.itemView);\n"
                         f"                }} else if (org.telegram.messenger.HaikuGramConfig.bindTextDetailCellSafe({bd_holder}.itemView, _hid, _hlbl, true)) {{\n"
-                        f"                    org.telegram.messenger.HaikuGramConfig.markProfileIdRowBound(ProfileActivity.this);\n"
+                        f"                    org.telegram.messenger.HaikuGramConfig.markProfileIdRowBound(ProfileActivity.this, {bd_holder}.itemView);\n"
                         f"                }}\n"
-                        f"                {bd_holder}.itemView.setVisibility(android.view.View.VISIBLE);\n"
                         f"                return;\n"
                         f"            }}\n"
                     )
